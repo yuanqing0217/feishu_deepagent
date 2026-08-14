@@ -5,7 +5,18 @@ services:
     restart: always
     env_file:
       - .env
-    # 长连接是出站 WSS，不需要映射端口
+    environment:
+      TZ: Asia/Shanghai
+      http_proxy: ""
+      https_proxy: ""
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      all_proxy: ""
+      ALL_PROXY: ""
+    dns:
+      - 223.5.5.5
+      - 119.29.29.29
+    # 长连接是出站 WSS，不需要映射端口，也不要走宿主机 7890 代理
     logging:
       driver: json-file
       options:
