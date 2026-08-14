@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 INTENT_RE = re.compile(
@@ -13,31 +14,54 @@ WAIT_FILE_RE = re.compile(
     re.I,
 )
 CLEAR_RE = re.compile(r"^(不用了|算了|取消|忽略这个文件|别处理)[。.!！]?$")
+MAX_FILES = 10
 
 
 class ChatInbox:
     def __init__(self, ttl_sec: int = 1800) -> None:
         self.ttl_sec = ttl_sec
         self._lock = threading.Lock()
-        self._files: dict[str, dict[str, Any]] = {}
+        self._files: dict[str, list[dict[str, Any]]] = {}
         self._intents: dict[str, dict[str, Any]] = {}
 
     def put_file(self, chat_id: str, payload: dict[str, Any]) -> None:
-        payload = dict(payload)
-        payload["ts"] = time.time()
+        item = dict(payload)
+        item["ts"] = time.time()
         with self._lock:
-            self._files[chat_id] = payload
+            items = self._purge_list(self._files.get(chat_id) or [])
+            message_id = str(item.get("message_id") or "")
+            items = [old for old in items if old.get("message_id") != message_id]
+            items.append(item)
+            self._files[chat_id] = items[-MAX_FILES:]
 
-    def peek_file(self, chat_id: str) -> dict[str, Any] | None:
+    def list_files(self, chat_id: str) -> list[dict[str, Any]]:
         with self._lock:
-            return self._fresh(self._files, chat_id)
-
-    def pop_file(self, chat_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            item = self._fresh(self._files, chat_id)
-            if item is not None:
+            items = self._purge_list(self._files.get(chat_id) or [])
+            if items:
+                self._files[chat_id] = items
+            else:
                 self._files.pop(chat_id, None)
-            return item
+            return list(items)
+
+    def find_file(self, chat_id: str, parent_id: str = "", text: str = "") -> dict[str, Any] | None:
+        items = self.list_files(chat_id)
+        if not items:
+            return None
+        if parent_id:
+            for item in items:
+                if item.get("message_id") == parent_id:
+                    return item
+            if not text:
+                return None
+        text = text or ""
+        for item in reversed(items):
+            name = str(item.get("name") or "")
+            if name and name in text:
+                return item
+            stem = Path(name).stem
+            if stem and stem in text:
+                return item
+        return items[-1]
 
     def put_intent(self, chat_id: str, text: str) -> None:
         with self._lock:
@@ -45,8 +69,9 @@ class ChatInbox:
 
     def pop_intent(self, chat_id: str) -> str:
         with self._lock:
-            item = self._fresh(self._intents, chat_id)
+            item = self._fresh_item(self._intents.get(chat_id))
             if item is None:
+                self._intents.pop(chat_id, None)
                 return ""
             self._intents.pop(chat_id, None)
             return str(item.get("text") or "")
@@ -56,12 +81,14 @@ class ChatInbox:
             self._files.pop(chat_id, None)
             self._intents.pop(chat_id, None)
 
-    def _fresh(self, store: dict[str, dict[str, Any]], chat_id: str) -> dict[str, Any] | None:
-        item = store.get(chat_id)
+    def _purge_list(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        now = time.time()
+        return [item for item in items if now - float(item.get("ts") or 0) <= self.ttl_sec]
+
+    def _fresh_item(self, item: dict[str, Any] | None) -> dict[str, Any] | None:
         if item is None:
             return None
         if time.time() - float(item.get("ts") or 0) > self.ttl_sec:
-            store.pop(chat_id, None)
             return None
         return item
 

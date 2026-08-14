@@ -129,9 +129,9 @@ def ingest_file(chat_id: str, message_id: str, open_id: str, file_key: str, file
     send_text(
         chat_id,
         message_id,
-        f"已收到《{file_name}》。请告诉我要怎么处理，例如：\n"
-        "总结要点并写成云文档\n"
-        "提取待办给我\n"
+        f"已收到《{file_name}》。文件和文字只能分开发，接下来任选一种方式告诉我怎么处理：\n"
+        "1. 直接发下一句，例如：总结要点并写成云文档\n"
+        "2. 长按这份文件 → 回复 → 写下指令（有多份文件时用这个）\n"
         "说「不用了」可取消。",
     )
 
@@ -148,25 +148,34 @@ def handle_file_message(chat_id: str, message_id: str, open_id: str, content: st
         send_text(chat_id, message_id, f"处理文件失败：{exc}")
 
 
-def handle_text_message(chat_id: str, message_id: str, open_id: str, text: str) -> None:
+def handle_text_message(
+    chat_id: str, message_id: str, open_id: str, text: str, parent_id: str = ""
+) -> None:
     try:
         if agent is None or not agent.ready:
             send_text(chat_id, message_id, "模型还没就绪，请稍后再试。")
             return
         if is_clear_command(text):
             inbox.clear(chat_id)
-            send_text(chat_id, message_id, "好，已忽略这份文件。")
+            send_text(chat_id, message_id, "好，已忽略这些文件。")
             return
-        pending = inbox.peek_file(chat_id)
-        if pending and looks_like_instruction(text):
-            doc = inbox.pop_file(chat_id) or pending
+        quoted = inbox.find_file(chat_id, parent_id=parent_id) if parent_id else None
+        if quoted:
             send_text(
                 chat_id,
                 message_id,
-                run_agent(text, open_id, str(doc.get("name") or ""), str(doc.get("text") or "")),
+                run_agent(text, open_id, str(quoted.get("name") or ""), str(quoted.get("text") or "")),
             )
             return
-        if wants_incoming_file(text) and inbox.peek_file(chat_id) is None:
+        pending = inbox.find_file(chat_id, text=text)
+        if pending and looks_like_instruction(text):
+            send_text(
+                chat_id,
+                message_id,
+                run_agent(text, open_id, str(pending.get("name") or ""), str(pending.get("text") or "")),
+            )
+            return
+        if wants_incoming_file(text) and inbox.find_file(chat_id) is None:
             inbox.put_intent(chat_id, text)
             send_text(chat_id, message_id, "请把 Word / PDF 发过来，收到后按你的要求处理。")
             return
@@ -206,10 +215,16 @@ def on_message(data: lark.im.v1.P2ImMessageReceiveV1) -> None:
                 text = json.loads(message.content).get("text", "")
             except json.JSONDecodeError:
                 text = message.content
-        print(f"received text={text!r}")
+        print(f"received text={text!r} parent={message.parent_id!r}")
         threading.Thread(
             target=handle_text_message,
-            args=(message.chat_id, message.message_id, open_id, text),
+            args=(
+                message.chat_id,
+                message.message_id,
+                open_id,
+                text,
+                message.parent_id or "",
+            ),
             daemon=True,
         ).start()
         return
