@@ -1,0 +1,13 @@
+services:
+  agent:
+    build: .
+    container_name: shuangxi-agent
+    restart: always
+    env_file:
+      - .env
+    # 长连接是出站 WSS，不需要映射端口
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
