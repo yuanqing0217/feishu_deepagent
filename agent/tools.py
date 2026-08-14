@@ -13,6 +13,7 @@ from lark_oapi.api.docx.v1 import (
 from lark_oapi.api.docx.v1.model.block import Block
 from lark_oapi.api.drive.v1 import CreatePermissionMemberRequest
 from lark_oapi.api.drive.v1.model.base_member import BaseMember
+from lark_oapi.api.im.v1 import GetMessageResourceRequest
 from lark_oapi.api.task.v2 import CreateTaskRequest
 from lark_oapi.api.task.v2.model.input_task import InputTask
 from lark_oapi.api.task.v2.model.member import Member
@@ -42,6 +43,22 @@ class FeishuTools:
             "document_id": doc_id,
             "url": f"https://feishu.cn/docx/{doc_id}",
         }
+
+    def download_message_file(self, message_id: str, file_key: str) -> bytes:
+        req = (
+            GetMessageResourceRequest.builder()
+            .message_id(message_id)
+            .file_key(file_key)
+            .type("file")
+            .build()
+        )
+        resp = self.client.im.v1.message_resource.get(req)
+        if not resp.success() or resp.file is None:
+            raise RuntimeError(f"download file {resp.code}: {resp.msg}")
+        payload = resp.file.read() if hasattr(resp.file, "read") else resp.file
+        if not payload:
+            raise RuntimeError("download file: empty body")
+        return payload
 
     def create_task(self, summary: str, description: str, assignee_open_id: str) -> dict[str, Any]:
         members = []

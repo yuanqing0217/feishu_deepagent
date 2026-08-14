@@ -13,9 +13,10 @@ from agent.tools import FeishuTools
 WEEKDAYS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
 TZ_FALLBACK = timezone(timedelta(hours=8))
 
-SYSTEM = """你是「双席」职场 Deep Agent。用户在飞书里给你一句话或一段纪要。
+SYSTEM = """你是「双席」职场 Deep Agent。用户在飞书里给你一句话、一段纪要，或一份已解析的 Word/PDF 附件。
 系统已提供当前北京时间，问几点、今天几号、星期几，直接用这条时间回答，禁止编造或使用训练数据里的旧日期。
 其他时区先调用 get_current_time。
+若消息里带了附件正文，必须按用户指令处理该附件，不要忽略，也不要把全文贴回聊天。
 先规划再执行：需要落文档就调用 create_doc，需要待办就调用 create_task。
 可以连续调用多个工具。全部完成后用中文给出简短结果，带上文档和任务链接。
 不要编造链接。普通闲聊可以直接用文字回答，不必调工具。
@@ -119,17 +120,30 @@ class DeepAgent:
     def ready(self) -> bool:
         return bool(self.api_key)
 
-    def run(self, user_text: str, user_open_id: str) -> str:
+    def run(
+        self,
+        user_text: str,
+        user_open_id: str,
+        document_name: str = "",
+        document_text: str = "",
+    ) -> str:
         if not self.ready:
             return "收发已经通了。下一步请在 .env 里配置 LLM_API_KEY，并开通云文档、任务权限后再发一版。"
 
         now = format_now()
+        user_content = user_text
+        if document_text:
+            user_content = (
+                f"用户指令：{user_text or '请总结这份文档的要点'}\n\n"
+                f"附件《{document_name or '未命名'}》正文如下：\n{document_text}"
+            )
+        timeout = 120.0 if document_text else 60.0
         messages: list[dict[str, Any]] = [
             {
                 "role": "system",
                 "content": f"{SYSTEM}\n当前北京时间：{now['display']}（{now['iso']}）。",
             },
-            {"role": "user", "content": user_text},
+            {"role": "user", "content": user_content},
         ]
         dispatch: dict[str, Callable[..., dict[str, Any]]] = {
             "get_current_time": lambda **kw: format_now(kw.get("timezone") or "Asia/Shanghai"),
@@ -145,7 +159,7 @@ class DeepAgent:
             ),
         }
 
-        with httpx.Client(timeout=60.0) as http:
+        with httpx.Client(timeout=timeout) as http:
             for _ in range(8):
                 data = self._chat(http, messages)
                 choice = data["choices"][0]["message"]

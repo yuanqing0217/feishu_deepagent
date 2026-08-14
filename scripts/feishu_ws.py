@@ -1,4 +1,4 @@
-"""Feishu long connection: echo until LLM is configured, then run Deep Agent."""
+"""Feishu long connection: Deep Agent, including Word/PDF attachments."""
 
 from __future__ import annotations
 
@@ -21,11 +21,21 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agent.env import load_env
+from agent.extract import extract_text
+from agent.inbox import (
+    ChatInbox,
+    is_clear_command,
+    looks_like_instruction,
+    wants_incoming_file,
+)
 from agent.runtime import DeepAgent
 from agent.tools import FeishuTools
 
+MAX_FILE_BYTES = 20 * 1024 * 1024
+
 api_client: lark.Client | None = None
 agent: DeepAgent | None = None
+inbox = ChatInbox()
 
 
 def send_text(chat_id: str, message_id: str, text: str) -> None:
@@ -60,13 +70,107 @@ def send_text(chat_id: str, message_id: str, text: str) -> None:
     api_client.im.v1.message.create(send)
 
 
-def handle_user_message(chat_id: str, message_id: str, open_id: str, text: str) -> None:
+def sender_open_id(sender) -> str:
+    if sender is not None and sender.sender_id is not None:
+        return sender.sender_id.open_id or ""
+    return ""
+
+
+def parse_file_payload(content: str) -> tuple[str, str]:
+    try:
+        data = json.loads(content or "{}")
+    except json.JSONDecodeError:
+        return "", ""
+    name = data.get("file_name") or data.get("name") or "未命名"
+    key = data.get("file_key") or data.get("file_id") or ""
+    return str(key), str(name)
+
+
+def run_agent(user_text: str, open_id: str, document_name: str = "", document_text: str = "") -> str:
+    if agent is None or not agent.ready:
+        return "模型还没就绪，请稍后再试。"
+    return agent.run(
+        user_text,
+        open_id,
+        document_name=document_name,
+        document_text=document_text,
+    )
+
+
+def ingest_file(chat_id: str, message_id: str, open_id: str, file_key: str, file_name: str) -> None:
+    if agent is None or agent.tools is None:
+        send_text(chat_id, message_id, "模型还没就绪，请稍后再试。")
+        return
+    send_text(chat_id, message_id, f"正在读取《{file_name}》…")
+    try:
+        raw = agent.tools.download_message_file(message_id, file_key)
+    except Exception as exc:
+        print(f"download file failed: {exc}")
+        send_text(chat_id, message_id, f"文件下载失败：{exc}")
+        return
+    if len(raw) > MAX_FILE_BYTES:
+        send_text(chat_id, message_id, "文件超过 20MB，请先压缩或拆开再发。")
+        return
+    parsed = extract_text(file_name, raw)
+    if not parsed.get("ok"):
+        send_text(chat_id, message_id, str(parsed.get("error") or "无法读取这份文件。"))
+        return
+    doc = {
+        "message_id": message_id,
+        "name": file_name,
+        "text": parsed["text"],
+    }
+    intent = inbox.pop_intent(chat_id)
+    if intent:
+        inbox.clear(chat_id)
+        send_text(chat_id, message_id, run_agent(intent, open_id, file_name, str(parsed["text"])))
+        return
+    inbox.put_file(chat_id, doc)
+    send_text(
+        chat_id,
+        message_id,
+        f"已收到《{file_name}》。请告诉我要怎么处理，例如：\n"
+        "总结要点并写成云文档\n"
+        "提取待办给我\n"
+        "说「不用了」可取消。",
+    )
+
+
+def handle_file_message(chat_id: str, message_id: str, open_id: str, content: str) -> None:
+    try:
+        file_key, file_name = parse_file_payload(content)
+        if not file_key:
+            send_text(chat_id, message_id, "没有读到文件，请再发一次。")
+            return
+        ingest_file(chat_id, message_id, open_id, file_key, file_name)
+    except Exception as exc:
+        print(f"file handler failed: {exc}")
+        send_text(chat_id, message_id, f"处理文件失败：{exc}")
+
+
+def handle_text_message(chat_id: str, message_id: str, open_id: str, text: str) -> None:
     try:
         if agent is None or not agent.ready:
             send_text(chat_id, message_id, "模型还没就绪，请稍后再试。")
             return
-        reply = agent.run(text, open_id)
-        send_text(chat_id, message_id, reply)
+        if is_clear_command(text):
+            inbox.clear(chat_id)
+            send_text(chat_id, message_id, "好，已忽略这份文件。")
+            return
+        pending = inbox.peek_file(chat_id)
+        if pending and looks_like_instruction(text):
+            doc = inbox.pop_file(chat_id) or pending
+            send_text(
+                chat_id,
+                message_id,
+                run_agent(text, open_id, str(doc.get("name") or ""), str(doc.get("text") or "")),
+            )
+            return
+        if wants_incoming_file(text) and inbox.peek_file(chat_id) is None:
+            inbox.put_intent(chat_id, text)
+            send_text(chat_id, message_id, "请把 Word / PDF 发过来，收到后按你的要求处理。")
+            return
+        send_text(chat_id, message_id, run_agent(text, open_id))
     except Exception as exc:
         print(f"agent failed: {exc}")
         send_text(chat_id, message_id, f"处理失败：{exc}")
@@ -81,23 +185,37 @@ def on_message(data: lark.im.v1.P2ImMessageReceiveV1) -> None:
         return
 
     message = event.message
-    text = ""
-    if message.message_type == "text" and message.content:
-        try:
-            text = json.loads(message.content).get("text", "")
-        except json.JSONDecodeError:
-            text = message.content
-    print(f"received chat={message.chat_id} text={text!r}")
     if not message.chat_id or not message.message_id:
         return
-    open_id = ""
-    if sender is not None and sender.sender_id is not None:
-        open_id = sender.sender_id.open_id or ""
-    threading.Thread(
-        target=handle_user_message,
-        args=(message.chat_id, message.message_id, open_id, text),
-        daemon=True,
-    ).start()
+    open_id = sender_open_id(sender)
+    msg_type = message.message_type or ""
+    print(f"received chat={message.chat_id} type={msg_type}")
+
+    if msg_type == "file":
+        threading.Thread(
+            target=handle_file_message,
+            args=(message.chat_id, message.message_id, open_id, message.content or ""),
+            daemon=True,
+        ).start()
+        return
+
+    if msg_type == "text":
+        text = ""
+        if message.content:
+            try:
+                text = json.loads(message.content).get("text", "")
+            except json.JSONDecodeError:
+                text = message.content
+        print(f"received text={text!r}")
+        threading.Thread(
+            target=handle_text_message,
+            args=(message.chat_id, message.message_id, open_id, text),
+            daemon=True,
+        ).start()
+        return
+
+    if msg_type in {"image", "media", "audio", "video"}:
+        send_text(message.chat_id, message.message_id, "图片和音视频还不能处理，请发 Word（.docx）或 PDF。")
 
 
 def main() -> None:
