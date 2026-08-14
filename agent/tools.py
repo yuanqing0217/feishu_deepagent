@@ -44,27 +44,34 @@ class FeishuTools:
         }
 
     def create_task(self, summary: str, description: str, assignee_open_id: str) -> dict[str, Any]:
-        task_body = InputTask.builder().summary(summary[:256]).description(description[:4000])
+        members = []
         if assignee_open_id:
-            task_body = task_body.members(
-                [
-                    Member.builder()
-                    .id(assignee_open_id)
-                    .type("openid")
-                    .role("assignee")
-                    .build()
-                ]
-            )
-        resp = self.client.task.v2.task.create(
+            members = [
+                Member.builder()
+                .id(assignee_open_id)
+                .type("user")
+                .role("assignee")
+                .build()
+            ]
+        resp = self._post_task(summary, description, members)
+        if (not resp.success() or not resp.data or not resp.data.task) and members:
+            print(f"create_task with assignee failed {resp.code} {resp.msg}; retry without members")
+            resp = self._post_task(summary, description, [])
+        if not resp.success() or not resp.data or not resp.data.task:
+            return {"ok": False, "error": f"create_task {resp.code}: {resp.msg}"}
+        task = resp.data.task
+        return {"ok": True, "guid": task.guid, "url": task.url}
+
+    def _post_task(self, summary: str, description: str, members: list[Member]):
+        task_body = InputTask.builder().summary(summary[:256]).description(description[:4000])
+        if members:
+            task_body = task_body.members(members)
+        return self.client.task.v2.task.create(
             CreateTaskRequest.builder()
             .user_id_type("open_id")
             .request_body(task_body.build())
             .build()
         )
-        if not resp.success() or not resp.data or not resp.data.task:
-            return {"ok": False, "error": f"create_task {resp.code}: {resp.msg}"}
-        task = resp.data.task
-        return {"ok": True, "guid": task.guid, "url": task.url}
 
     def _write_paragraphs(self, document_id: str, markdown: str) -> None:
         lines = [line.strip() for line in markdown.splitlines() if line.strip()] or [markdown]
