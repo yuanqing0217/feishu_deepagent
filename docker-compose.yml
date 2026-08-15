@@ -16,6 +16,10 @@ services:
     dns:
       - 223.5.5.5
       - 119.29.29.29
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./ssh:/run/ssh:ro
     # 长连接是出站 WSS，不需要映射端口，也不要走宿主机 7890 代理
     logging:
       driver: json-file

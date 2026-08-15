@@ -23,19 +23,20 @@ if str(ROOT) not in sys.path:
 from agent.env import load_env
 from agent.extract import extract_text
 from agent.inbox import (
-    ChatInbox,
+    inbox,
     is_clear_command,
+    is_confirm_command,
     looks_like_instruction,
     wants_incoming_file,
 )
 from agent.runtime import DeepAgent
+from agent.ssh import format_ssh_result, run_ssh, ssh_configured
 from agent.tools import FeishuTools
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 
 api_client: lark.Client | None = None
 agent: DeepAgent | None = None
-inbox = ChatInbox()
 
 
 def send_text(chat_id: str, message_id: str, text: str) -> None:
@@ -86,7 +87,7 @@ def parse_file_payload(content: str) -> tuple[str, str]:
     return str(key), str(name)
 
 
-def run_agent(user_text: str, open_id: str, document_name: str = "", document_text: str = "") -> str:
+def run_agent(user_text: str, open_id: str, document_name: str = "", document_text: str = "", chat_id: str = "") -> str:
     if agent is None or not agent.ready:
         return "模型还没就绪，请稍后再试。"
     return agent.run(
@@ -94,6 +95,7 @@ def run_agent(user_text: str, open_id: str, document_name: str = "", document_te
         open_id,
         document_name=document_name,
         document_text=document_text,
+        chat_id=chat_id,
     )
 
 
@@ -123,7 +125,7 @@ def ingest_file(chat_id: str, message_id: str, open_id: str, file_key: str, file
     intent = inbox.pop_intent(chat_id)
     if intent:
         inbox.clear(chat_id)
-        send_text(chat_id, message_id, run_agent(intent, open_id, file_name, str(parsed["text"])))
+        send_text(chat_id, message_id, run_agent(intent, open_id, file_name, str(parsed["text"]), chat_id=chat_id))
         return
     inbox.put_file(chat_id, doc)
     send_text(
@@ -155,6 +157,17 @@ def handle_text_message(
         if agent is None or not agent.ready:
             send_text(chat_id, message_id, "模型还没就绪，请稍后再试。")
             return
+        pending_ssh = inbox.peek_ssh(chat_id)
+        if pending_ssh and is_confirm_command(text):
+            command = str(pending_ssh.get("command") or "")
+            inbox.pop_ssh(chat_id)
+            send_text(chat_id, message_id, f"正在经 SSH 执行：{command}")
+            send_text(chat_id, message_id, format_ssh_result(run_ssh(command)))
+            return
+        if pending_ssh and is_clear_command(text):
+            inbox.clear_ssh(chat_id)
+            send_text(chat_id, message_id, "已取消这条服务器命令，没有执行。")
+            return
         if is_clear_command(text):
             inbox.clear(chat_id)
             send_text(chat_id, message_id, "好，已忽略这些文件。")
@@ -164,7 +177,13 @@ def handle_text_message(
             send_text(
                 chat_id,
                 message_id,
-                run_agent(text, open_id, str(quoted.get("name") or ""), str(quoted.get("text") or "")),
+                run_agent(
+                    text,
+                    open_id,
+                    str(quoted.get("name") or ""),
+                    str(quoted.get("text") or ""),
+                    chat_id=chat_id,
+                ),
             )
             return
         pending = inbox.find_file(chat_id, text=text)
@@ -172,14 +191,20 @@ def handle_text_message(
             send_text(
                 chat_id,
                 message_id,
-                run_agent(text, open_id, str(pending.get("name") or ""), str(pending.get("text") or "")),
+                run_agent(
+                    text,
+                    open_id,
+                    str(pending.get("name") or ""),
+                    str(pending.get("text") or ""),
+                    chat_id=chat_id,
+                ),
             )
             return
         if wants_incoming_file(text) and inbox.find_file(chat_id) is None:
             inbox.put_intent(chat_id, text)
             send_text(chat_id, message_id, "请把 Word / PDF 发过来，收到后按你的要求处理。")
             return
-        send_text(chat_id, message_id, run_agent(text, open_id))
+        send_text(chat_id, message_id, run_agent(text, open_id, chat_id=chat_id))
     except Exception as exc:
         print(f"agent failed: {exc}")
         send_text(chat_id, message_id, f"处理失败：{exc}")
@@ -247,6 +272,7 @@ def main() -> None:
         FeishuTools(api_client, folder_token=os.getenv("FEISHU_FOLDER_TOKEN", ""))
     )
     print("LLM ready" if agent.ready else "LLM not configured; still echoing")
+    print("SSH ready" if ssh_configured() else "SSH not configured")
 
     handler = (
         lark.EventDispatcherHandler.builder("", "")

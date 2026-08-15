@@ -14,7 +14,9 @@ WAIT_FILE_RE = re.compile(
     re.I,
 )
 CLEAR_RE = re.compile(r"^(不用了|算了|取消|忽略这个文件|别处理)[。.!！]?$")
+CONFIRM_RE = re.compile(r"^(确认(执行)?|执行|同意|好的|ok|yes)[。.!！]?$", re.I)
 MAX_FILES = 10
+SSH_TTL_SEC = 600
 
 
 class ChatInbox:
@@ -23,6 +25,7 @@ class ChatInbox:
         self._lock = threading.Lock()
         self._files: dict[str, list[dict[str, Any]]] = {}
         self._intents: dict[str, dict[str, Any]] = {}
+        self._ssh: dict[str, dict[str, Any]] = {}
 
     def put_file(self, chat_id: str, payload: dict[str, Any]) -> None:
         item = dict(payload)
@@ -76,10 +79,40 @@ class ChatInbox:
             self._intents.pop(chat_id, None)
             return str(item.get("text") or "")
 
+    def put_ssh(self, chat_id: str, command: str, reason: str = "") -> dict[str, Any]:
+        item = {"command": command.strip(), "reason": (reason or "").strip(), "ts": time.time()}
+        with self._lock:
+            self._ssh[chat_id] = item
+        return item
+
+    def peek_ssh(self, chat_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            item = self._ssh.get(chat_id)
+            if item is None:
+                return None
+            if time.time() - float(item.get("ts") or 0) > SSH_TTL_SEC:
+                self._ssh.pop(chat_id, None)
+                return None
+            return dict(item)
+
+    def pop_ssh(self, chat_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            item = self._ssh.pop(chat_id, None)
+            if item is None:
+                return None
+            if time.time() - float(item.get("ts") or 0) > SSH_TTL_SEC:
+                return None
+            return dict(item)
+
+    def clear_ssh(self, chat_id: str) -> None:
+        with self._lock:
+            self._ssh.pop(chat_id, None)
+
     def clear(self, chat_id: str) -> None:
         with self._lock:
             self._files.pop(chat_id, None)
             self._intents.pop(chat_id, None)
+            self._ssh.pop(chat_id, None)
 
     def _purge_list(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         now = time.time()
@@ -104,3 +137,10 @@ def wants_incoming_file(text: str) -> bool:
 
 def is_clear_command(text: str) -> bool:
     return bool(CLEAR_RE.match((text or "").strip()))
+
+
+def is_confirm_command(text: str) -> bool:
+    return bool(CONFIRM_RE.match((text or "").strip()))
+
+
+inbox = ChatInbox()
