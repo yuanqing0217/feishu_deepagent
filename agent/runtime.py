@@ -245,5 +245,9 @@ class DeepAgent:
                 "thinking": {"type": "disabled"},
             },
         )
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            detail = (resp.text or "").strip().replace("\n", " ")[:800]
+            raise RuntimeError(
+                f"方舟接口 {resp.status_code}，模型 {self.model}。{detail or resp.reason_phrase}"
+            )
         return resp.json()
