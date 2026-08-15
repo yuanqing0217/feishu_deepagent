@@ -82,7 +82,9 @@ def run_ssh(command: str) -> dict[str, Any]:
     else:
         return {"ok": False, "error": "找不到密钥，也没有 SSH_PASSWORD。"}
 
-    args.extend([f"{user}@{host}", "bash", "-lc", command])
+    # 整条命令必须作为 ssh 的一个参数。若拆成 bash -lc mkdir -p /root/test，
+    # 远端只会执行 mkdir，从而报 missing operand。
+    args.extend([f"{user}@{host}", command])
     try:
         completed = subprocess.run(
             args,
