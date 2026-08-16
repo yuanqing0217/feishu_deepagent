@@ -8,8 +8,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from agent.inbox import inbox
 from agent.skills import load_skills, merge_tools, skill_system
-from agent.ssh import format_ssh_result, run_ssh
+from agent.ssh import run_ssh
 from agent.tools import FeishuTools
 
 WEEKDAYS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
@@ -19,8 +20,9 @@ SYSTEM = """你是「双席」职场 Deep Agent。用户在飞书里给你一句
 系统已提供当前北京时间，问几点、今天几号、星期几，直接用这条时间回答，禁止编造或使用训练数据里的旧日期。
 其他时区先调用 get_current_time。
 若消息里带了附件正文，必须按用户指令处理该附件，不要忽略，也不要把全文贴回聊天。
-已加载的 Skill 按各自说明使用。服务器运维走 server_shell：低风险命令直接执行并回显，高风险命令等用户确认。
+已加载的 Skill 按各自说明使用。服务器运维走 server_shell：低风险命令直接执行，高风险命令等用户确认。
 先规划再执行：需要落文档就调用 create_doc，需要待办就调用 create_task。
+给用户的最终回复要短：几句话写结论即可，不要复述每条命令，不要粘贴完整日志。
 可以连续调用多个工具。全部完成后用中文给出简短结果，带上文档和任务链接。
 不要编造链接。普通闲聊可以直接用文字回答，不必调工具。
 """
@@ -132,7 +134,6 @@ class DeepAgent:
         document_name: str = "",
         document_text: str = "",
         chat_id: str = "",
-        on_step: Callable[[str], None] | None = None,
     ) -> str:
         if not self.ready:
             return "收发已经通了。下一步请在 .env 里配置 LLM_API_KEY，并开通云文档、任务权限后再发一版。"
@@ -154,21 +155,19 @@ class DeepAgent:
             {"role": "user", "content": user_content},
         ]
         def invoke(name: str, args: dict[str, Any]) -> dict[str, Any]:
-            if name == "server_shell" and on_step and args.get("command"):
-                on_step(f"正在执行：{args.get('command')}")
             result = self._dispatch(user_text, user_open_id, chat_id, execute=False).get(
                 name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"}
             )(**args)
-            if name == "server_shell" and on_step:
-                if result.get("waiting_confirm"):
-                    on_step(
-                        f"这条命令需要确认后才执行：{result.get('command')}\n回复「确认」或「取消」。"
-                    )
-                elif "command" in result or result.get("stdout") is not None:
-                    on_step(format_ssh_result(result))
             return result
 
-        return self._loop(messages, None, timeout=timeout, rounds=8, invoke=invoke)
+        reply = self._loop(messages, None, timeout=timeout, rounds=8, invoke=invoke)
+        pending = inbox.peek_ssh(chat_id) if chat_id else None
+        if pending:
+            return (
+                f"需要确认后执行：\n{pending.get('command')}\n"
+                "回复「确认」或「取消」。"
+            )
+        return reply
 
     def run_server_ops(
         self,
@@ -176,14 +175,9 @@ class DeepAgent:
         user_open_id: str,
         goal: str,
         first_command: str,
-        on_step: Callable[[str], None] | None = None,
     ) -> str:
         first_command = first_command.strip()
-        if on_step:
-            on_step(f"正在经 SSH 执行：{first_command}")
         first = run_ssh(first_command)
-        if on_step:
-            on_step(format_ssh_result(first))
         now = format_now()
         extra = skill_system(self.skills)
         user_content = (
@@ -197,21 +191,16 @@ class DeepAgent:
                 "role": "system",
                 "content": (
                     f"{SYSTEM}\n{extra}\n当前北京时间：{now['display']}（{now['iso']}）。\n"
-                    "server_shell 现在会立即执行。"
+                    "server_shell 现在会立即执行。最后给用户的回复要短，只写结论。"
                 ).strip(),
             },
             {"role": "user", "content": user_content},
         ]
 
         def dispatch_with_log(name: str, args: dict[str, Any]) -> dict[str, Any]:
-            if name == "server_shell" and on_step:
-                on_step(f"继续执行：{args.get('command') or ''}")
-            result = self._dispatch(goal, user_open_id, chat_id, execute=True).get(
+            return self._dispatch(goal, user_open_id, chat_id, execute=True).get(
                 name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"}
             )(**args)
-            if name == "server_shell" and on_step:
-                on_step(format_ssh_result(result) if "command" in result else json.dumps(result, ensure_ascii=False))
-            return result
 
         return self._loop(
             messages,
