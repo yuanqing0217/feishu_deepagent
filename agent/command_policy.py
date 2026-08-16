@@ -112,3 +112,45 @@ def _safe_part(part: str) -> bool:
     if name == "docker":
         return len(tokens) >= 2 and tokens[1] in SAFE_DOCKER
     return name in SAFE_COMMANDS
+
+
+LONG_PATTERNS = (
+    r"\bdocker\s+build\b",
+    r"\bdocker\s+compose\b",
+    r"\bdocker-compose\b",
+    r"\bdocker\s+pull\b",
+    r"\bdocker\s+load\b",
+    r"\bapt(-get)?\s+install\b",
+    r"\b(yum|dnf)\s+install\b",
+    r"\bpip3?\s+install\b",
+    r"\b(npm|pnpm|yarn)\s+(install|ci|build)\b",
+    r"\bcargo\s+(build|install)\b",
+    r"\bgo\s+build\b",
+    r"\bmake\b",
+    r"\bmvn\b",
+    r"\bgradle\b",
+    r"\bgit\s+clone\b",
+)
+
+MEDIUM_PATTERNS = (
+    r"\bgit\s+(pull|fetch|submodule)\b",
+    r"\brsync\b",
+    r"\bwget\b",
+    r"\bcurl\s+-[^\n]*\s+-[oOL]",
+)
+
+_LONG_RE = re.compile("|".join(LONG_PATTERNS), re.I)
+_MEDIUM_RE = re.compile("|".join(MEDIUM_PATTERNS), re.I)
+
+
+def command_timeout_sec(command: str) -> int:
+    text = command or ""
+    if _LONG_RE.search(text):
+        return 1200
+    if _MEDIUM_RE.search(text):
+        return 180
+    return 90
+
+
+def is_long_running(command: str) -> bool:
+    return command_timeout_sec(command) >= 180

@@ -6,10 +6,9 @@ import stat
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from agent.command_policy import command_timeout_sec, is_long_running
 
 MAX_OUTPUT = 3500
-TIMEOUT_SEC = 30
 
 
 def ssh_configured() -> bool:
@@ -35,7 +34,7 @@ def ssh_target() -> str:
     return f"{user}@{host}:{port}"
 
 
-def run_ssh(command: str) -> dict[str, Any]:
+def run_ssh(command: str, on_long: Any = None) -> dict[str, Any]:
     command = (command or "").strip()
     if not command:
         return {"ok": False, "error": "命令为空"}
@@ -61,7 +60,9 @@ def run_ssh(command: str) -> dict[str, Any]:
         "-o",
         f"UserKnownHostsFile={known_hosts}",
         "-o",
-        "StrictHostKeyChecking=accept-new",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=40",
     ]
     env = os.environ.copy()
     if key_path:
@@ -85,30 +86,52 @@ def run_ssh(command: str) -> dict[str, Any]:
     # 整条命令必须作为 ssh 的一个参数。若拆成 bash -lc mkdir -p /root/test，
     # 远端只会执行 mkdir，从而报 missing operand。
     args.extend([f"{user}@{host}", command])
+    timeout = command_timeout_sec(command)
+    if is_long_running(command) and callable(on_long):
+        on_long(f"这条命令耗时较长（最多约 {max(1, timeout // 60)} 分钟），开始执行：{command}")
     try:
-        completed = subprocess.run(
+        proc = subprocess.Popen(
             args,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=TIMEOUT_SEC,
             env=env,
         )
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            leftover_out, leftover_err = proc.communicate()
+            return {
+                "ok": False,
+                "timed_out": True,
+                "timeout_sec": timeout,
+                "error": (
+                    f"命令超过 {timeout} 秒仍未结束，已中止。"
+                    "若是 docker build 这类任务，可拆成后台执行或稍后再查进度。"
+                ),
+                "stdout": _clip(leftover_out, tail=True),
+                "stderr": _clip(leftover_err, tail=True),
+                "target": ssh_target(),
+                "command": command,
+                "long_running": is_long_running(command),
+            }
     except FileNotFoundError as exc:
         missing = "sshpass" if "sshpass" in str(exc) or (not key_path and password) else "ssh"
         return {"ok": False, "error": f"容器内没有 {missing}，请重新构建镜像。"}
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"命令超过 {TIMEOUT_SEC} 秒未结束，已中止。"}
 
-    stdout = _clip(completed.stdout)
-    stderr = _clip(completed.stderr)
-    ok = completed.returncode == 0
+    stdout = _clip(stdout, tail=True)
+    stderr = _clip(stderr, tail=True)
+    ok = proc.returncode == 0
     return {
         "ok": ok,
-        "exit_code": completed.returncode,
+        "exit_code": proc.returncode,
         "stdout": stdout,
         "stderr": stderr,
         "target": ssh_target(),
         "command": command,
+        "timeout_sec": timeout,
+        "long_running": is_long_running(command),
     }
 
 
@@ -130,10 +153,12 @@ def format_ssh_result(result: dict[str, Any]) -> str:
     return text[:4000]
 
 
-def _clip(text: str) -> str:
+def _clip(text: str, tail: bool = False) -> str:
     text = (text or "").strip()
     if len(text) <= MAX_OUTPUT:
         return text
+    if tail:
+        return "…(前面已省略)\n" + text[-MAX_OUTPUT:]
     return text[:MAX_OUTPUT] + "\n…(输出已截断)"
 
 

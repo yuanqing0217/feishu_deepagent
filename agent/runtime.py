@@ -134,6 +134,7 @@ class DeepAgent:
         document_name: str = "",
         document_text: str = "",
         chat_id: str = "",
+        on_long: Callable[[str], None] | None = None,
     ) -> str:
         if not self.ready:
             return "收发已经通了。下一步请在 .env 里配置 LLM_API_KEY，并开通云文档、任务权限后再发一版。"
@@ -155,9 +156,9 @@ class DeepAgent:
             {"role": "user", "content": user_content},
         ]
         def invoke(name: str, args: dict[str, Any]) -> dict[str, Any]:
-            result = self._dispatch(user_text, user_open_id, chat_id, execute=False).get(
-                name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"}
-            )(**args)
+            result = self._dispatch(
+                user_text, user_open_id, chat_id, execute=False, on_long=on_long
+            ).get(name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"})(**args)
             return result
 
         reply = self._loop(messages, None, timeout=timeout, rounds=8, invoke=invoke)
@@ -175,9 +176,10 @@ class DeepAgent:
         user_open_id: str,
         goal: str,
         first_command: str,
+        on_long: Callable[[str], None] | None = None,
     ) -> str:
         first_command = first_command.strip()
-        first = run_ssh(first_command)
+        first = run_ssh(first_command, on_long=on_long)
         now = format_now()
         extra = skill_system(self.skills)
         user_content = (
@@ -198,7 +200,7 @@ class DeepAgent:
         ]
 
         def dispatch_with_log(name: str, args: dict[str, Any]) -> dict[str, Any]:
-            return self._dispatch(goal, user_open_id, chat_id, execute=True).get(
+            return self._dispatch(goal, user_open_id, chat_id, execute=True, on_long=on_long).get(
                 name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"}
             )(**args)
 
@@ -216,6 +218,7 @@ class DeepAgent:
         user_open_id: str,
         chat_id: str,
         execute: bool,
+        on_long: Callable[[str], None] | None = None,
     ) -> dict[str, Callable[..., dict[str, Any]]]:
         dispatch: dict[str, Callable[..., dict[str, Any]]] = {
             "get_current_time": lambda **kw: format_now(kw.get("timezone") or "Asia/Shanghai"),
@@ -230,7 +233,7 @@ class DeepAgent:
                 assignee_open_id=user_open_id,
             ),
         }
-        ctx = {"chat_id": chat_id, "user_text": user_text, "execute": execute}
+        ctx = {"chat_id": chat_id, "user_text": user_text, "execute": execute, "on_long": on_long}
         for skill in self.skills:
             dispatch.update(skill.bind(ctx))
         return dispatch

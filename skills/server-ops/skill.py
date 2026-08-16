@@ -40,7 +40,8 @@ TOOLS = [
 def bind(ctx: dict[str, Any]) -> dict[str, Callable[..., dict[str, Any]]]:
     chat_id = str(ctx.get("chat_id") or "")
     goal = str(ctx.get("user_text") or "")
-    execute = bool(ctx.get("execute"))
+        execute = bool(ctx.get("execute"))
+        on_long = ctx.get("on_long")
 
     def server_shell(command: str = "", reason: str = "", **_kw: Any) -> dict[str, Any]:
         command = (command or "").strip()
@@ -64,7 +65,7 @@ def bind(ctx: dict[str, Any]) -> dict[str, Callable[..., dict[str, Any]]]:
                 "safe": False,
                 "hint": "高风险命令已登记，尚未执行。向用户写出这条命令，请回复「确认」或「取消」。",
             }
-        result = run_ssh(command)
+        result = run_ssh(command, on_long=on_long)
         result["reason"] = reason
         result["safe"] = is_safe_command(command)
         return result

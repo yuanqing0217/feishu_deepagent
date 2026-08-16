@@ -97,12 +97,16 @@ def run_agent(
 ) -> str:
     if agent is None or not agent.ready:
         return "模型还没就绪，请稍后再试。"
-return agent.run(
+    on_long = None
+    if chat_id and message_id:
+        on_long = lambda msg: send_text(chat_id, message_id, msg)
+    return agent.run(
         user_text,
         open_id,
         document_name=document_name,
         document_text=document_text,
         chat_id=chat_id,
+        on_long=on_long,
     )
 
 
@@ -181,6 +185,7 @@ def handle_text_message(
                 open_id,
                 goal,
                 command,
+                on_long=lambda msg: send_text(chat_id, message_id, msg),
             )
             send_text(chat_id, message_id, summary)
             return
