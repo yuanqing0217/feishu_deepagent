@@ -20,5 +20,6 @@ RUN pip install --no-cache-dir \
 
 COPY agent ./agent
 COPY scripts ./scripts
+COPY skills ./skills
 
 CMD ["python", "-u", "scripts/feishu_ws.py"]

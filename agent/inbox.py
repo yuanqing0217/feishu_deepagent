@@ -79,8 +79,13 @@ class ChatInbox:
             self._intents.pop(chat_id, None)
             return str(item.get("text") or "")
 
-    def put_ssh(self, chat_id: str, command: str, reason: str = "") -> dict[str, Any]:
-        item = {"command": command.strip(), "reason": (reason or "").strip(), "ts": time.time()}
+    def put_ssh(self, chat_id: str, command: str, reason: str = "", goal: str = "") -> dict[str, Any]:
+        item = {
+            "command": command.strip(),
+            "reason": (reason or "").strip(),
+            "goal": (goal or "").strip(),
+            "ts": time.time(),
+        }
         with self._lock:
             self._ssh[chat_id] = item
         return item

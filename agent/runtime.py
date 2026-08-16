@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from agent.inbox import inbox
-from agent.ssh import ssh_configured, ssh_target
+from agent.skills import load_skills, merge_tools, skill_system
+from agent.ssh import format_ssh_result, run_ssh
 from agent.tools import FeishuTools
 
 WEEKDAYS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
@@ -19,8 +19,7 @@ SYSTEM = """你是「双席」职场 Deep Agent。用户在飞书里给你一句
 系统已提供当前北京时间，问几点、今天几号、星期几，直接用这条时间回答，禁止编造或使用训练数据里的旧日期。
 其他时区先调用 get_current_time。
 若消息里带了附件正文，必须按用户指令处理该附件，不要忽略，也不要把全文贴回聊天。
-用户要求操作这台宿主机（建目录、看文件、执行命令等）时，调用 prepare_server_command，把将要执行的 shell 命令提交等待确认。
-不要自己声称已经在服务器上执行。必须等用户在飞书里回复「确认」后，系统才会经 SSH 执行。
+已加载的 Skill 按各自说明使用。服务器运维走 server_shell：低风险命令直接执行并回显，高风险命令等用户确认。
 先规划再执行：需要落文档就调用 create_doc，需要待办就调用 create_task。
 可以连续调用多个工具。全部完成后用中文给出简短结果，带上文档和任务链接。
 不要编造链接。普通闲聊可以直接用文字回答，不必调工具。
@@ -101,24 +100,6 @@ TOOLS = [
             },
         },
     },
-    {
-        "type": "function",
-        "function": {
-            "name": "prepare_server_command",
-            "description": "把将在宿主机上经 SSH 执行的命令提交等待用户确认。不要直接执行。用户要建目录、改文件、查看服务器状态时使用。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "command": {
-                        "type": "string",
-                        "description": "将在宿主机 bash 中执行的完整命令，例如 mkdir -p /root/test01",
-                    },
-                    "reason": {"type": "string", "description": "一句话说明这条命令做什么"},
-                },
-                "required": ["command"],
-            },
-        },
-    },
 ]
 
 
@@ -137,6 +118,8 @@ class DeepAgent:
         self.chat_url = resolve_chat_url(os.getenv("LLM_BASE_URL", "https://api.deepseek.com"))
         self.api_key = os.getenv("LLM_API_KEY", "").strip()
         self.model = os.getenv("LLM_MODEL", "deepseek-chat").strip()
+        self.skills = load_skills()
+        self.tool_specs = merge_tools(TOOLS, self.skills)
 
     @property
     def ready(self) -> bool:
@@ -149,6 +132,7 @@ class DeepAgent:
         document_name: str = "",
         document_text: str = "",
         chat_id: str = "",
+        on_step: Callable[[str], None] | None = None,
     ) -> str:
         if not self.ready:
             return "收发已经通了。下一步请在 .env 里配置 LLM_API_KEY，并开通云文档、任务权限后再发一版。"
@@ -161,13 +145,89 @@ class DeepAgent:
                 f"附件《{document_name or '未命名'}》正文如下：\n{document_text}"
             )
         timeout = 120.0 if document_text else 60.0
+        extra = skill_system(self.skills)
         messages: list[dict[str, Any]] = [
             {
                 "role": "system",
-                "content": f"{SYSTEM}\n当前北京时间：{now['display']}（{now['iso']}）。",
+                "content": f"{SYSTEM}\n{extra}\n当前北京时间：{now['display']}（{now['iso']}）。".strip(),
             },
             {"role": "user", "content": user_content},
         ]
+        def invoke(name: str, args: dict[str, Any]) -> dict[str, Any]:
+            if name == "server_shell" and on_step and args.get("command"):
+                on_step(f"正在执行：{args.get('command')}")
+            result = self._dispatch(user_text, user_open_id, chat_id, execute=False).get(
+                name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"}
+            )(**args)
+            if name == "server_shell" and on_step:
+                if result.get("waiting_confirm"):
+                    on_step(
+                        f"这条命令需要确认后才执行：{result.get('command')}\n回复「确认」或「取消」。"
+                    )
+                elif "command" in result or result.get("stdout") is not None:
+                    on_step(format_ssh_result(result))
+            return result
+
+        return self._loop(messages, None, timeout=timeout, rounds=8, invoke=invoke)
+
+    def run_server_ops(
+        self,
+        chat_id: str,
+        user_open_id: str,
+        goal: str,
+        first_command: str,
+        on_step: Callable[[str], None] | None = None,
+    ) -> str:
+        first_command = first_command.strip()
+        if on_step:
+            on_step(f"正在经 SSH 执行：{first_command}")
+        first = run_ssh(first_command)
+        if on_step:
+            on_step(format_ssh_result(first))
+        now = format_now()
+        extra = skill_system(self.skills)
+        user_content = (
+            f"用户目标：{goal or first_command}\n"
+            f"用户已回复确认。第一条命令已经执行，结果如下，请根据输出继续调用 server_shell，"
+            f"直到任务完成。不要再要求确认。\n"
+            f"{json.dumps(first, ensure_ascii=False)}"
+        )
+        messages: list[dict[str, Any]] = [
+            {
+                "role": "system",
+                "content": (
+                    f"{SYSTEM}\n{extra}\n当前北京时间：{now['display']}（{now['iso']}）。\n"
+                    "server_shell 现在会立即执行。"
+                ).strip(),
+            },
+            {"role": "user", "content": user_content},
+        ]
+
+        def dispatch_with_log(name: str, args: dict[str, Any]) -> dict[str, Any]:
+            if name == "server_shell" and on_step:
+                on_step(f"继续执行：{args.get('command') or ''}")
+            result = self._dispatch(goal, user_open_id, chat_id, execute=True).get(
+                name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"}
+            )(**args)
+            if name == "server_shell" and on_step:
+                on_step(format_ssh_result(result) if "command" in result else json.dumps(result, ensure_ascii=False))
+            return result
+
+        return self._loop(
+            messages,
+            None,
+            timeout=180.0,
+            rounds=10,
+            invoke=dispatch_with_log,
+        )
+
+    def _dispatch(
+        self,
+        user_text: str,
+        user_open_id: str,
+        chat_id: str,
+        execute: bool,
+    ) -> dict[str, Callable[..., dict[str, Any]]]:
         dispatch: dict[str, Callable[..., dict[str, Any]]] = {
             "get_current_time": lambda **kw: format_now(kw.get("timezone") or "Asia/Shanghai"),
             "create_doc": lambda **kw: self.tools.create_doc(
@@ -180,15 +240,22 @@ class DeepAgent:
                 description=kw.get("description", ""),
                 assignee_open_id=user_open_id,
             ),
-            "prepare_server_command": lambda **kw: self._prepare_server_command(
-                chat_id,
-                str(kw.get("command") or ""),
-                str(kw.get("reason") or ""),
-            ),
         }
+        ctx = {"chat_id": chat_id, "user_text": user_text, "execute": execute}
+        for skill in self.skills:
+            dispatch.update(skill.bind(ctx))
+        return dispatch
 
+    def _loop(
+        self,
+        messages: list[dict[str, Any]],
+        dispatch: dict[str, Callable[..., dict[str, Any]]] | None,
+        timeout: float,
+        rounds: int,
+        invoke: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> str:
         with httpx.Client(timeout=timeout) as http:
-            for _ in range(8):
+            for _ in range(rounds):
                 data = self._chat(http, messages)
                 choice = data["choices"][0]["message"]
                 messages.append(choice)
@@ -202,7 +269,13 @@ class DeepAgent:
                         args = json.loads(raw_args)
                     except json.JSONDecodeError:
                         args = {}
-                    result = dispatch.get(name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"})(**args)
+                    if invoke is not None:
+                        result = invoke(name, args)
+                    else:
+                        assert dispatch is not None
+                        result = dispatch.get(
+                            name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"}
+                        )(**args)
                     messages.append(
                         {
                             "role": "tool",
@@ -212,27 +285,6 @@ class DeepAgent:
                     )
         return "处理轮次过多，已停止。请把需求拆短再发一次。"
 
-    def _prepare_server_command(self, chat_id: str, command: str, reason: str) -> dict[str, Any]:
-        command = command.strip()
-        if not chat_id:
-            return {"ok": False, "error": "缺少会话 ID，无法等待确认。"}
-        if not command:
-            return {"ok": False, "error": "命令为空"}
-        if not ssh_configured():
-            return {
-                "ok": False,
-                "error": "未配置 SSH。请在服务器 .env 填写 SSH_HOST、SSH_USER，以及 SSH_KEY_PATH 或 SSH_PASSWORD 后重启。",
-            }
-        inbox.put_ssh(chat_id, command, reason)
-        return {
-            "ok": True,
-            "waiting_confirm": True,
-            "command": command,
-            "reason": reason,
-            "target": ssh_target(),
-            "hint": "已登记命令，尚未执行。请在回复里写出完整命令，并让用户回复「确认」或「取消」。不要声称已经执行。",
-        }
-
     def _chat(self, http: httpx.Client, messages: list[dict[str, Any]]) -> dict[str, Any]:
         resp = http.post(
             self.chat_url,
@@ -240,7 +292,7 @@ class DeepAgent:
             json={
                 "model": self.model,
                 "messages": messages,
-                "tools": TOOLS,
+                "tools": self.tool_specs,
                 "tool_choice": "auto",
                 "thinking": {"type": "disabled"},
             },

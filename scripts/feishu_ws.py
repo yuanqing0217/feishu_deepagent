@@ -30,7 +30,7 @@ from agent.inbox import (
     wants_incoming_file,
 )
 from agent.runtime import DeepAgent
-from agent.ssh import format_ssh_result, run_ssh, ssh_configured
+from agent.ssh import ssh_configured
 from agent.tools import FeishuTools
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -87,15 +87,24 @@ def parse_file_payload(content: str) -> tuple[str, str]:
     return str(key), str(name)
 
 
-def run_agent(user_text: str, open_id: str, document_name: str = "", document_text: str = "", chat_id: str = "") -> str:
+def run_agent(
+    user_text: str,
+    open_id: str,
+    document_name: str = "",
+    document_text: str = "",
+    chat_id: str = "",
+    message_id: str = "",
+) -> str:
     if agent is None or not agent.ready:
         return "模型还没就绪，请稍后再试。"
+    on_step = (lambda msg: send_text(chat_id, message_id, msg)) if chat_id and message_id else None
     return agent.run(
         user_text,
         open_id,
         document_name=document_name,
         document_text=document_text,
         chat_id=chat_id,
+        on_step=on_step,
     )
 
 
@@ -125,7 +134,11 @@ def ingest_file(chat_id: str, message_id: str, open_id: str, file_key: str, file
     intent = inbox.pop_intent(chat_id)
     if intent:
         inbox.clear(chat_id)
-        send_text(chat_id, message_id, run_agent(intent, open_id, file_name, str(parsed["text"]), chat_id=chat_id))
+        send_text(
+            chat_id,
+            message_id,
+            run_agent(intent, open_id, file_name, str(parsed["text"]), chat_id=chat_id, message_id=message_id),
+        )
         return
     inbox.put_file(chat_id, doc)
     send_text(
@@ -159,10 +172,20 @@ def handle_text_message(
             return
         pending_ssh = inbox.peek_ssh(chat_id)
         if pending_ssh and is_confirm_command(text):
-            command = str(pending_ssh.get("command") or "")
-            inbox.pop_ssh(chat_id)
-            send_text(chat_id, message_id, f"正在经 SSH 执行：{command}")
-            send_text(chat_id, message_id, format_ssh_result(run_ssh(command)))
+            pending = inbox.pop_ssh(chat_id) or pending_ssh
+            command = str(pending.get("command") or "")
+            goal = str(pending.get("goal") or command)
+            if agent is None:
+                send_text(chat_id, message_id, "模型还没就绪，请稍后再试。")
+                return
+            summary = agent.run_server_ops(
+                chat_id,
+                open_id,
+                goal,
+                command,
+                on_step=lambda msg: send_text(chat_id, message_id, msg),
+            )
+            send_text(chat_id, message_id, summary)
             return
         if pending_ssh and is_clear_command(text):
             inbox.clear_ssh(chat_id)
@@ -183,6 +206,7 @@ def handle_text_message(
                     str(quoted.get("name") or ""),
                     str(quoted.get("text") or ""),
                     chat_id=chat_id,
+                    message_id=message_id,
                 ),
             )
             return
@@ -197,6 +221,7 @@ def handle_text_message(
                     str(pending.get("name") or ""),
                     str(pending.get("text") or ""),
                     chat_id=chat_id,
+                    message_id=message_id,
                 ),
             )
             return
@@ -204,7 +229,7 @@ def handle_text_message(
             inbox.put_intent(chat_id, text)
             send_text(chat_id, message_id, "请把 Word / PDF 发过来，收到后按你的要求处理。")
             return
-        send_text(chat_id, message_id, run_agent(text, open_id, chat_id=chat_id))
+        send_text(chat_id, message_id, run_agent(text, open_id, chat_id=chat_id, message_id=message_id))
     except Exception as exc:
         print(f"agent failed: {exc}")
         send_text(chat_id, message_id, f"处理失败：{exc}")
@@ -273,6 +298,8 @@ def main() -> None:
     )
     print("LLM ready" if agent.ready else "LLM not configured; still echoing")
     print("SSH ready" if ssh_configured() else "SSH not configured")
+    names = ", ".join(skill.name for skill in agent.skills) or "(none)"
+    print(f"Skills loaded: {names}")
 
     handler = (
         lark.EventDispatcherHandler.builder("", "")
