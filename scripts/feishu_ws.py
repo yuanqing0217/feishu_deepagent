@@ -1,4 +1,4 @@
-"""Feishu long connection: Deep Agent, including Word/PDF attachments."""
+"""Feishu long connection: Deep Agent, including Word/PDF and photos."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from agent.inbox import (
     looks_like_instruction,
     wants_incoming_file,
 )
+from agent.memory import MAX_IMAGE_BYTES, chat_memory, sniff_mime
 from agent.runtime import DeepAgent
 from agent.ssh import ssh_configured
 from agent.tools import FeishuTools
@@ -97,6 +98,8 @@ def run_agent(
     document_text: str = "",
     chat_id: str = "",
     message_id: str = "",
+    parent_id: str = "",
+    images: list | None = None,
 ) -> str:
     if agent is None or not agent.ready:
         return "模型还没就绪，请稍后再试。"
@@ -109,6 +112,9 @@ def run_agent(
         document_name=document_name,
         document_text=document_text,
         chat_id=chat_id,
+        message_id=message_id,
+        parent_id=parent_id,
+        images=images,
         on_long=on_long,
     )
 
@@ -168,6 +174,63 @@ def handle_file_message(chat_id: str, message_id: str, open_id: str, content: st
         send_text(chat_id, message_id, f"处理文件失败：{exc}")
 
 
+def parse_image_payload(content: str) -> str:
+    try:
+        data = json.loads(content or "{}")
+    except json.JSONDecodeError:
+        return ""
+    return str(data.get("image_key") or data.get("file_key") or "")
+
+
+def ingest_image(chat_id: str, message_id: str, open_id: str, image_key: str) -> None:
+    if agent is None or agent.tools is None:
+        send_text(chat_id, message_id, "模型还没就绪，请稍后再试。")
+        return
+    try:
+        raw = agent.tools.download_message_file(message_id, image_key, kind="image")
+    except Exception as exc:
+        print(f"download image failed: {exc}")
+        send_text(chat_id, message_id, f"照片下载失败：{exc}")
+        return
+    if len(raw) > MAX_IMAGE_BYTES:
+        send_text(chat_id, message_id, "照片超过 8MB，请压缩后再发。")
+        return
+    image = {
+        "message_id": message_id,
+        "name": "照片",
+        "mime": sniff_mime(raw),
+        "data": raw,
+    }
+    intent = inbox.pop_intent(chat_id)
+    if intent:
+        send_text(
+            chat_id,
+            message_id,
+            run_agent(
+                intent,
+                open_id,
+                chat_id=chat_id,
+                message_id=message_id,
+                images=[image],
+            ),
+        )
+        return
+    chat_memory.put_image(chat_id, image)
+    send_text(chat_id, message_id, "收到照片，直接问就行。")
+
+
+def handle_image_message(chat_id: str, message_id: str, open_id: str, content: str) -> None:
+    try:
+        image_key = parse_image_payload(content)
+        if not image_key:
+            send_text(chat_id, message_id, "没有读到照片，请再发一次。")
+            return
+        ingest_image(chat_id, message_id, open_id, image_key)
+    except Exception as exc:
+        print(f"image handler failed: {exc}")
+        send_text(chat_id, message_id, f"处理照片失败：{exc}")
+
+
 def handle_text_message(
     chat_id: str, message_id: str, open_id: str, text: str, parent_id: str = ""
 ) -> None:
@@ -198,7 +261,8 @@ def handle_text_message(
             return
         if is_clear_command(text):
             inbox.clear(chat_id)
-            send_text(chat_id, message_id, "好，已忽略这些文件。")
+            chat_memory.clear(chat_id)
+            send_text(chat_id, message_id, "好，已忽略这些内容和照片。")
             return
         quoted = inbox.find_file(chat_id, parent_id=parent_id) if parent_id else None
         if quoted:
@@ -212,6 +276,22 @@ def handle_text_message(
                     str(quoted.get("text") or ""),
                     chat_id=chat_id,
                     message_id=message_id,
+                    parent_id=parent_id,
+                ),
+            )
+            return
+        quoted_image = chat_memory.find_image(chat_id, parent_id=parent_id) if parent_id else None
+        if quoted_image:
+            send_text(
+                chat_id,
+                message_id,
+                run_agent(
+                    text,
+                    open_id,
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    parent_id=parent_id,
+                    images=[quoted_image],
                 ),
             )
             return
@@ -227,14 +307,25 @@ def handle_text_message(
                     str(pending.get("text") or ""),
                     chat_id=chat_id,
                     message_id=message_id,
+                    parent_id=parent_id,
                 ),
             )
             return
-        if wants_incoming_file(text) and inbox.find_file(chat_id) is None:
+        if wants_incoming_file(text) and inbox.find_file(chat_id) is None and not chat_memory.images(chat_id):
             inbox.put_intent(chat_id, text)
-            send_text(chat_id, message_id, "请把 Word / PDF 发过来，收到后按你的要求处理。")
+            send_text(chat_id, message_id, "请把 Word / PDF / 照片发过来，收到后按你的要求处理。")
             return
-        send_text(chat_id, message_id, run_agent(text, open_id, chat_id=chat_id, message_id=message_id))
+        send_text(
+            chat_id,
+            message_id,
+            run_agent(
+                text,
+                open_id,
+                chat_id=chat_id,
+                message_id=message_id,
+                parent_id=parent_id,
+            ),
+        )
     except Exception as exc:
         print(f"agent failed: {exc}")
         send_text(chat_id, message_id, f"处理失败：{exc}")
@@ -284,8 +375,16 @@ def on_message(data: lark.im.v1.P2ImMessageReceiveV1) -> None:
         ).start()
         return
 
-    if msg_type in {"image", "media", "audio", "video"}:
-        send_text(message.chat_id, message.message_id, "图片和音视频还不能处理，请发 Word（.docx）或 PDF。")
+    if msg_type == "image":
+        threading.Thread(
+            target=handle_image_message,
+            args=(message.chat_id, message.message_id, open_id, message.content or ""),
+            daemon=True,
+        ).start()
+        return
+
+    if msg_type in {"media", "audio", "video"}:
+        send_text(message.chat_id, message.message_id, "音视频还不能处理，请发照片、Word 或 PDF。")
 
 
 def main() -> None:
@@ -302,6 +401,7 @@ def main() -> None:
         FeishuTools(api_client, folder_token=os.getenv("FEISHU_FOLDER_TOKEN", ""))
     )
     print("LLM ready" if agent.ready else "LLM not configured; still echoing")
+    print(f"Vision model: {agent.vision_model or '(none)'}")
     print("SSH ready" if ssh_configured() else "SSH not configured")
     names = ", ".join(skill.name for skill in agent.skills) or "(none)"
     print(f"Skills loaded: {names}")

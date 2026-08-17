@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 
 from agent.inbox import inbox
+from agent.memory import chat_memory, image_to_data_url, sniff_mime
 from agent.skills import load_skills, merge_tools, skill_system
 from agent.ssh import run_ssh
 from agent.tools import FeishuTools
@@ -16,9 +17,11 @@ from agent.tools import FeishuTools
 WEEKDAYS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
 TZ_FALLBACK = timezone(timedelta(hours=8))
 
-SYSTEM = """你是「双席」职场 Deep Agent。用户在飞书里给你一句话、一段纪要，或一份已解析的 Word/PDF 附件。
+SYSTEM = """你是「双席」职场 Deep Agent。用户在飞书里闲聊、发纪要、发 Word/PDF，或拍一张照片来问。
 系统已提供当前北京时间，问几点、今天几号、星期几，直接用这条时间回答，禁止编造或使用训练数据里的旧日期。
 其他时区先调用 get_current_time。
+若带了近期对话，承接同一话题；若标明是新对话，不要使用未提供的旧上下文。
+若消息里带了照片，必须结合图片回答，不要假装看不见，也不要把原图描述成一篇长文。
 若消息里带了附件正文，必须按用户指令处理该附件，不要忽略，也不要把全文贴回聊天。
 已加载的 Skill 按各自说明使用。服务器运维走 server_shell：低风险命令直接执行，高风险命令等用户确认。
 先规划再执行：需要落文档就调用 create_doc，需要待办就调用 create_task。
@@ -120,6 +123,7 @@ class DeepAgent:
         self.chat_url = resolve_chat_url(os.getenv("LLM_BASE_URL", "https://api.deepseek.com"))
         self.api_key = os.getenv("LLM_API_KEY", "").strip()
         self.model = os.getenv("LLM_MODEL", "deepseek-chat").strip()
+        self.vision_model = os.getenv("VISION_MODEL", "doubao-seed-evolving").strip()
         self.skills = load_skills()
         self.tool_specs = merge_tools(TOOLS, self.skills)
 
@@ -134,6 +138,9 @@ class DeepAgent:
         document_name: str = "",
         document_text: str = "",
         chat_id: str = "",
+        message_id: str = "",
+        parent_id: str = "",
+        images: list[dict[str, Any]] | None = None,
         on_long: Callable[[str], None] | None = None,
     ) -> str:
         if not self.ready:
@@ -146,27 +153,77 @@ class DeepAgent:
                 f"用户指令：{user_text or '请总结这份文档的要点'}\n\n"
                 f"附件《{document_name or '未命名'}》正文如下：\n{document_text}"
             )
-        timeout = 120.0 if document_text else 60.0
+        incoming = list(images or [])
+        decision = "new"
+        history: list[dict[str, str]] = []
+        attach: list[dict[str, Any]] = []
+        if chat_id and not document_text:
+            decision = chat_memory.decide(
+                chat_id, user_text, parent_id=parent_id, classify=self._classify_topic
+            )
+            print(f"topic {decision} chat={chat_id}")
+            if decision == "new":
+                chat_memory.begin(chat_id, images=incoming)
+                attach = incoming
+            else:
+                for img in incoming:
+                    chat_memory.put_image(chat_id, img)
+                attach = chat_memory.images(chat_id)
+                history = chat_memory.history_messages(chat_id)
+        elif incoming:
+            attach = incoming
+
+        if attach and not self.vision_model:
+            return "还没配置识图模型。请在 .env 里设置 VISION_MODEL=doubao-seed-evolving。"
+
+        model = self.vision_model if attach else self.model
+        timeout = 120.0 if document_text or attach else 60.0
         extra = skill_system(self.skills)
+        topic_hint = "本次为新对话，不要使用未提供的旧上下文。"
+        if decision == "continue" and history:
+            topic_hint = "本次为延续对话，请承接近期上下文。"
+        elif attach:
+            topic_hint = "用户正在围绕这些照片提问。"
         messages: list[dict[str, Any]] = [
             {
                 "role": "system",
-                "content": f"{SYSTEM}\n{extra}\n当前北京时间：{now['display']}（{now['iso']}）。".strip(),
+                "content": (
+                    f"{SYSTEM}\n{extra}\n{topic_hint}\n"
+                    f"当前北京时间：{now['display']}（{now['iso']}）。"
+                ).strip(),
             },
-            {"role": "user", "content": user_content},
         ]
+        messages.extend(history)
+        messages.append(_user_message(user_content, attach))
+
         def invoke(name: str, args: dict[str, Any]) -> dict[str, Any]:
             result = self._dispatch(
                 user_text, user_open_id, chat_id, execute=False, on_long=on_long
             ).get(name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"})(**args)
             return result
 
-        reply = self._loop(messages, None, timeout=timeout, rounds=8, invoke=invoke)
+        reply = self._loop(
+            messages,
+            None,
+            timeout=timeout,
+            rounds=8,
+            invoke=invoke,
+            model=model,
+            has_images=bool(attach),
+        )
         pending = inbox.peek_ssh(chat_id) if chat_id else None
         if pending:
             return (
                 f"需要确认后执行：\n{pending.get('command')}\n"
                 "回复「确认」或「取消」。"
+            )
+        if chat_id:
+            chat_memory.remember(
+                chat_id,
+                user_text or ("请看这张照片。" if attach else ""),
+                reply,
+                message_id=message_id,
+                extra_images=incoming,
             )
         return reply
 
@@ -238,6 +295,29 @@ class DeepAgent:
             dispatch.update(skill.bind(ctx))
         return dispatch
 
+    def _classify_topic(self, prompt: str) -> str:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": "只输出 continue 或 new。"},
+                {"role": "user", "content": prompt},
+            ],
+            "max_tokens": 8,
+            "temperature": 0,
+        }
+        if "deepseek" in self.model.lower():
+            payload["thinking"] = {"type": "disabled"}
+        with httpx.Client(timeout=15.0) as http:
+            resp = http.post(
+                self.chat_url,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json=payload,
+            )
+            if resp.status_code >= 400:
+                raise RuntimeError(resp.text[:300])
+            choice = (resp.json().get("choices") or [{}])[0].get("message") or {}
+            return _message_text(choice)
+
     def _loop(
         self,
         messages: list[dict[str, Any]],
@@ -245,15 +325,18 @@ class DeepAgent:
         timeout: float,
         rounds: int,
         invoke: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        model: str = "",
+        has_images: bool = False,
     ) -> str:
+        model = model or self.model
         with httpx.Client(timeout=timeout) as http:
             for _ in range(rounds):
-                data = self._chat(http, messages)
+                data = self._chat(http, messages, model=model, has_images=has_images)
                 choice = (data.get("choices") or [{}])[0].get("message") or {}
                 messages.append(choice)
                 tool_calls = choice.get("tool_calls") or []
                 if not tool_calls:
-                    return (choice.get("content") or "已完成。").strip()
+                    return _message_text(choice) or "已完成。"
                 for call in tool_calls:
                     name = call["function"]["name"]
                     raw_args = call["function"].get("arguments") or "{}"
@@ -277,21 +360,67 @@ class DeepAgent:
                     )
         return "处理轮次过多，已停止。请把需求拆短再发一次。"
 
-    def _chat(self, http: httpx.Client, messages: list[dict[str, Any]]) -> dict[str, Any]:
+    def _chat(
+        self,
+        http: httpx.Client,
+        messages: list[dict[str, Any]],
+        model: str = "",
+        has_images: bool = False,
+        allow_tools: bool = True,
+    ) -> dict[str, Any]:
+        model = model or self.model
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+        }
+        if allow_tools and self.tool_specs:
+            payload["tools"] = self.tool_specs
+            payload["tool_choice"] = "auto"
+        if "deepseek" in model.lower():
+            payload["thinking"] = {"type": "disabled"}
         resp = http.post(
             self.chat_url,
             headers={"Authorization": f"Bearer {self.api_key}"},
-            json={
-                "model": self.model,
-                "messages": messages,
-                "tools": self.tool_specs,
-                "tool_choice": "auto",
-                "thinking": {"type": "disabled"},
-            },
+            json=payload,
         )
+        if resp.status_code >= 400 and allow_tools and has_images:
+            print(f"vision+tools failed {resp.status_code}, retry without tools")
+            return self._chat(http, messages, model=model, has_images=has_images, allow_tools=False)
         if resp.status_code >= 400:
             detail = (resp.text or "").strip().replace("\n", " ")[:800]
             raise RuntimeError(
-                f"方舟接口 {resp.status_code}，模型 {self.model}。{detail or resp.reason_phrase}"
+                f"方舟接口 {resp.status_code}，模型 {model}。{detail or resp.reason_phrase}"
             )
         return resp.json()
+
+
+def _user_message(text: str, images: list[dict[str, Any]]) -> dict[str, Any]:
+    text = (text or "").strip() or ("请看这张照片。" if images else "")
+    if not images:
+        return {"role": "user", "content": text}
+    parts: list[dict[str, Any]] = []
+    for img in images:
+        raw = img.get("data")
+        if not raw:
+            continue
+        mime = str(img.get("mime") or sniff_mime(raw))
+        parts.append({"type": "image_url", "image_url": {"url": image_to_data_url(raw, mime)}})
+    parts.append({"type": "text", "text": text})
+    return {"role": "user", "content": parts}
+
+
+def _message_text(choice: dict[str, Any]) -> str:
+    content = choice.get("content")
+    if isinstance(content, str) and content.strip():
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                parts.append(str(item.get("text") or ""))
+        text = "".join(parts).strip()
+        if text:
+            return text
+    return ""

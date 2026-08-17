@@ -44,20 +44,20 @@ class FeishuTools:
             "url": f"https://feishu.cn/docx/{doc_id}",
         }
 
-    def download_message_file(self, message_id: str, file_key: str) -> bytes:
+    def download_message_file(self, message_id: str, file_key: str, kind: str = "file") -> bytes:
         req = (
             GetMessageResourceRequest.builder()
             .message_id(message_id)
             .file_key(file_key)
-            .type("file")
+            .type(kind)
             .build()
         )
         resp = self.client.im.v1.message_resource.get(req)
         if not resp.success() or resp.file is None:
-            raise RuntimeError(f"download file {resp.code}: {resp.msg}")
+            raise RuntimeError(f"download {kind} {resp.code}: {resp.msg}")
         payload = resp.file.read() if hasattr(resp.file, "read") else resp.file
         if not payload:
-            raise RuntimeError("download file: empty body")
+            raise RuntimeError(f"download {kind}: empty body")
         return payload
 
     def create_task(self, summary: str, description: str, assignee_open_id: str) -> dict[str, Any]:
