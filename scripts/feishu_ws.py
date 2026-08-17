@@ -22,6 +22,7 @@ if str(ROOT) not in sys.path:
 
 from agent.env import load_env
 from agent.extract import extract_text
+from agent.imagegen import model_catalog
 from agent.inbox import (
     inbox,
     is_clear_command,
@@ -402,6 +403,11 @@ def main() -> None:
     )
     print("LLM ready" if agent.ready else "LLM not configured; still echoing")
     print(f"Vision model: {agent.vision_model or '(none)'}")
+    catalog = model_catalog()
+    print(
+        "Image models: "
+        + ", ".join(f"{name}={model}" for name, model in catalog.items() if model)
+    )
     print("SSH ready" if ssh_configured() else "SSH not configured")
     names = ", ".join(skill.name for skill in agent.skills) or "(none)"
     print(f"Skills loaded: {names}")

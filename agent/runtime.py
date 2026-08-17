@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from agent.imagegen import generate_image
 from agent.inbox import inbox
 from agent.memory import chat_memory, image_to_data_url, sniff_mime
 from agent.skills import load_skills, merge_tools, skill_system
@@ -22,6 +23,8 @@ SYSTEM = """你是「双席」职场 Deep Agent。用户在飞书里闲聊、发
 其他时区先调用 get_current_time。
 若带了近期对话，承接同一话题；若标明是新对话，不要使用未提供的旧上下文。
 若消息里带了照片，必须结合图片回答，不要假装看不见，也不要把原图描述成一篇长文。
+用户要画图、生成海报/头像/插画，或把描述画出来时，调用 generate_image；prompt 写成完整画面（主体、风格、构图、色彩）。不必指定用哪个生图模型。图会直接发到飞书，最终回复只需一句短说明，不要输出图片链接。
+看图、解释已有照片不要调用 generate_image。
 若消息里带了附件正文，必须按用户指令处理该附件，不要忽略，也不要把全文贴回聊天。
 已加载的 Skill 按各自说明使用。服务器运维走 server_shell：低风险命令直接执行，高风险命令等用户确认。
 先规划再执行：需要落文档就调用 create_doc，需要待办就调用 create_task。
@@ -102,6 +105,37 @@ TOOLS = [
                     "description": {"type": "string"},
                 },
                 "required": ["summary"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_image",
+            "description": "按文字描述生成一张图片并发送到当前飞书会话。用户说画、生成海报、做头像、画一张图时使用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "画面描述，写清主体、风格、构图、色彩。",
+                    },
+                    "quality": {
+                        "type": "string",
+                        "enum": ["auto", "lite", "pro", "4k"],
+                        "description": "一般留 auto。日常草图 lite，海报/精修 pro，要 4K 用 4k。",
+                    },
+                    "size": {
+                        "type": "string",
+                        "enum": ["1:1", "16:9", "9:16", "2K", "4K"],
+                        "description": "比例或清晰度。头像 1:1，壁纸竖图 9:16，横图 16:9，超清 4K。",
+                    },
+                    "reference": {
+                        "type": "boolean",
+                        "description": "true 表示按用户刚发的照片来改/融合，而不是纯文生图。",
+                    },
+                },
+                "required": ["prompt"],
             },
         },
     },
@@ -198,7 +232,12 @@ class DeepAgent:
 
         def invoke(name: str, args: dict[str, Any]) -> dict[str, Any]:
             result = self._dispatch(
-                user_text, user_open_id, chat_id, execute=False, on_long=on_long
+                user_text,
+                user_open_id,
+                chat_id,
+                execute=False,
+                on_long=on_long,
+                message_id=message_id,
             ).get(name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"})(**args)
             return result
 
@@ -257,9 +296,9 @@ class DeepAgent:
         ]
 
         def dispatch_with_log(name: str, args: dict[str, Any]) -> dict[str, Any]:
-            return self._dispatch(goal, user_open_id, chat_id, execute=True, on_long=on_long).get(
-                name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"}
-            )(**args)
+            return self._dispatch(
+                goal, user_open_id, chat_id, execute=True, on_long=on_long
+            ).get(name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"})(**args)
 
         return self._loop(
             messages,
@@ -276,6 +315,7 @@ class DeepAgent:
         chat_id: str,
         execute: bool,
         on_long: Callable[[str], None] | None = None,
+        message_id: str = "",
     ) -> dict[str, Callable[..., dict[str, Any]]]:
         dispatch: dict[str, Callable[..., dict[str, Any]]] = {
             "get_current_time": lambda **kw: format_now(kw.get("timezone") or "Asia/Shanghai"),
@@ -289,11 +329,71 @@ class DeepAgent:
                 description=kw.get("description", ""),
                 assignee_open_id=user_open_id,
             ),
+            "generate_image": lambda **kw: self._generate_image(
+                chat_id, message_id, on_long, user_text, **kw
+            ),
         }
         ctx = {"chat_id": chat_id, "user_text": user_text, "execute": execute, "on_long": on_long}
         for skill in self.skills:
             dispatch.update(skill.bind(ctx))
         return dispatch
+
+    def _generate_image(
+        self,
+        chat_id: str,
+        message_id: str,
+        on_long: Callable[[str], None] | None,
+        user_text: str = "",
+        prompt: str = "",
+        quality: str = "auto",
+        size: str = "2K",
+        reference: bool = False,
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        ref_bytes = None
+        ref_mime = ""
+        if reference and chat_id:
+            items = chat_memory.images(chat_id)
+            latest = items[-1] if items else None
+            if latest and latest.get("data"):
+                ref_bytes = latest["data"]
+                ref_mime = str(latest.get("mime") or "")
+        if on_long:
+            on_long("正在画图，稍等。")
+        result = generate_image(
+            prompt,
+            quality=quality,
+            size=size,
+            reference=ref_bytes,
+            reference_mime=ref_mime,
+            hint=user_text,
+        )
+        if not result.get("ok"):
+            return {k: v for k, v in result.items() if k != "data"}
+        try:
+            sent = self.tools.send_image(chat_id, message_id, result["data"])
+        except Exception as exc:
+            print(f"send generated image failed: {exc}")
+            return {"ok": False, "error": f"图画好了，但发到飞书失败：{exc}"}
+        if not sent.get("ok"):
+            return {"ok": False, "error": sent.get("error") or "图画好了，但没发出去。"}
+        if chat_id:
+            chat_memory.put_image(
+                chat_id,
+                {
+                    "message_id": f"{message_id}-gen" if message_id else "generated",
+                    "name": "生成图",
+                    "mime": result.get("mime") or "image/jpeg",
+                    "data": result["data"],
+                },
+            )
+        return {
+            "ok": True,
+            "sent": True,
+            "model": result.get("model"),
+            "size": result.get("size"),
+            "hint": "图片已发到飞书，给用户一句短说明即可。",
+        }
 
     def _classify_topic(self, prompt: str) -> str:
         payload: dict[str, Any] = {
