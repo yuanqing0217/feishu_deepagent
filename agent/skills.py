@@ -28,7 +28,11 @@ def load_skills() -> list[Skill]:
         if spec is None or spec.loader is None:
             continue
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        except Exception as exc:
+            print(f"skip skill {folder.name}: {exc}")
+            continue
         readme = folder / "SKILL.md"
         extra = _readme_body(readme) if readme.is_file() else ""
         system = str(getattr(module, "SYSTEM", "") or "")

@@ -40,8 +40,8 @@ TOOLS = [
 def bind(ctx: dict[str, Any]) -> dict[str, Callable[..., dict[str, Any]]]:
     chat_id = str(ctx.get("chat_id") or "")
     goal = str(ctx.get("user_text") or "")
-        execute = bool(ctx.get("execute"))
-        on_long = ctx.get("on_long")
+    execute = bool(ctx.get("execute"))
+    on_long = ctx.get("on_long")
 
     def server_shell(command: str = "", reason: str = "", **_kw: Any) -> dict[str, Any]:
         command = (command or "").strip()

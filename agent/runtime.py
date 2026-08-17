@@ -249,11 +249,11 @@ class DeepAgent:
         with httpx.Client(timeout=timeout) as http:
             for _ in range(rounds):
                 data = self._chat(http, messages)
-                choice = data["choices"][0]["message"]
-                messages.append(choice)
-                tool_calls = choice.get("tool_calls") or []
-                if not tool_calls:
-                    return (choice.get("content") or "已完成。").strip()
+        choice = (data.get("choices") or [{}])[0].get("message") or {}
+        messages.append(choice)
+        tool_calls = choice.get("tool_calls") or []
+        if not tool_calls:
+            return (choice.get("content") or "已完成。").strip()
                 for call in tool_calls:
                     name = call["function"]["name"]
                     raw_args = call["function"].get("arguments") or "{}"

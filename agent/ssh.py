@@ -6,6 +6,8 @@ import stat
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Any
+
 from agent.command_policy import command_timeout_sec, is_long_running
 
 MAX_OUTPUT = 3500
