@@ -370,23 +370,37 @@ class DeepAgent:
         )
         if not result.get("ok"):
             return {k: v for k, v in result.items() if k != "data"}
+        payload = {
+            "message_id": f"{message_id}-gen" if message_id else "generated",
+            "name": "生成图",
+            "mime": result.get("mime") or "image/jpeg",
+            "data": result["data"],
+        }
         try:
             sent = self.tools.send_image(chat_id, message_id, result["data"])
         except Exception as exc:
             print(f"send generated image failed: {exc}")
-            return {"ok": False, "error": f"图画好了，但发到飞书失败：{exc}"}
+            if chat_id:
+                chat_memory.put_undelivered(chat_id, payload)
+            return {
+                "ok": False,
+                "error": (
+                    f"图画好了，但发到飞书失败：{exc}。"
+                    "开通并发布上传图片权限后，请回复「再发一次」，不必重新画。"
+                ),
+            }
         if not sent.get("ok"):
-            return {"ok": False, "error": sent.get("error") or "图画好了，但没发出去。"}
+            if chat_id:
+                chat_memory.put_undelivered(chat_id, payload)
+            return {
+                "ok": False,
+                "error": (
+                    f"{sent.get('error') or '图画好了，但没发出去。'}。"
+                    "开通并发布上传图片权限后，请回复「再发一次」，不必重新画。"
+                ),
+            }
         if chat_id:
-            chat_memory.put_image(
-                chat_id,
-                {
-                    "message_id": f"{message_id}-gen" if message_id else "generated",
-                    "name": "生成图",
-                    "mime": result.get("mime") or "image/jpeg",
-                    "data": result["data"],
-                },
-            )
+            chat_memory.put_image(chat_id, payload)
         return {
             "ok": True,
             "sent": True,

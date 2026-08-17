@@ -30,7 +30,7 @@ from agent.inbox import (
     looks_like_instruction,
     wants_incoming_file,
 )
-from agent.memory import MAX_IMAGE_BYTES, chat_memory, sniff_mime
+from agent.memory import MAX_IMAGE_BYTES, chat_memory, is_resend_command, sniff_mime
 from agent.runtime import DeepAgent
 from agent.ssh import ssh_configured
 from agent.tools import FeishuTools
@@ -259,6 +259,24 @@ def handle_text_message(
         if pending_ssh and is_clear_command(text):
             inbox.clear_ssh(chat_id)
             send_text(chat_id, message_id, "已取消这条服务器命令，没有执行。")
+            return
+        if is_resend_command(text):
+            pending_img = chat_memory.pop_undelivered(chat_id)
+            if not pending_img or not pending_img.get("data"):
+                send_text(chat_id, message_id, "没有待发送的图。请再说一次要画什么。")
+                return
+            try:
+                sent = agent.tools.send_image(chat_id, message_id, pending_img["data"])
+            except Exception as exc:
+                chat_memory.put_undelivered(chat_id, pending_img)
+                send_text(chat_id, message_id, f"还是发不出去：{exc}")
+                return
+            if not sent.get("ok"):
+                chat_memory.put_undelivered(chat_id, pending_img)
+                send_text(chat_id, message_id, str(sent.get("error") or "还是发不出去。"))
+                return
+            chat_memory.put_image(chat_id, pending_img)
+            send_text(chat_id, message_id, "这张是刚才画好、刚才没发出去的。")
             return
         if is_clear_command(text):
             inbox.clear(chat_id)

@@ -26,6 +26,7 @@ IMAGE_TALK_RE = re.compile(
     r"这是|那是|识别|读一下|帮我看)"
 )
 REF_RE = re.compile(r"(刚才|上面|之前|这个|那个|它|继续|还有|为什么|然后)")
+RESEND_RE = re.compile(r"^(再发(一次|一张|过来)?|重发|发过来|再发我|发一下这张图)[。.!！]?$", re.I)
 
 
 def sniff_mime(data: bytes) -> str:
@@ -68,6 +69,23 @@ class ChatMemory:
             session["ts"] = item["ts"]
             self._sessions[chat_id] = session
         return item
+
+    def put_undelivered(self, chat_id: str, payload: dict[str, Any]) -> None:
+        item = dict(payload)
+        item["ts"] = time.time()
+        with self._lock:
+            session = self._fresh_locked(chat_id)
+            session["undelivered"] = item
+            session["ts"] = item["ts"]
+            self._sessions[chat_id] = session
+
+    def pop_undelivered(self, chat_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            session = self._fresh_locked(chat_id)
+            item = session.pop("undelivered", None)
+            if item is not None:
+                self._sessions[chat_id] = session
+            return dict(item) if item else None
 
     def images(self, chat_id: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -127,6 +145,9 @@ class ChatMemory:
                 "images": [dict(item) for item in (images or [])][-MAX_IMAGES:],
                 "ts": time.time(),
             }
+            old = self._sessions.get(chat_id) or {}
+            if old.get("undelivered"):
+                session["undelivered"] = old["undelivered"]
             self._sessions[chat_id] = session
 
     def remember(
@@ -237,6 +258,10 @@ class ChatMemory:
         if "new" in raw and "continue" not in raw:
             return "new"
         return ""
+
+
+def is_resend_command(text: str) -> bool:
+    return bool(RESEND_RE.match((text or "").strip()))
 
 
 chat_memory = ChatMemory()
