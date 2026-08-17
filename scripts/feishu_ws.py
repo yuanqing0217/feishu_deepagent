@@ -56,6 +56,7 @@ def send_text(chat_id: str, message_id: str, text: str) -> None:
     response = api_client.im.v1.message.reply(reply)
     if response.success():
         return
+    print(f"reply failed chat={chat_id} code={response.code} msg={response.msg}")
     send = (
         CreateMessageRequest.builder()
         .receive_id_type("chat_id")
@@ -68,7 +69,9 @@ def send_text(chat_id: str, message_id: str, text: str) -> None:
         )
         .build()
     )
-    api_client.im.v1.message.create(send)
+    created = api_client.im.v1.message.create(send)
+    if not created.success():
+        print(f"create message failed chat={chat_id} code={created.code} msg={created.msg}")
 
 
 def sender_open_id(sender) -> str:
