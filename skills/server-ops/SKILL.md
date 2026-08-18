@@ -6,6 +6,7 @@ description: 宿主机运维。用户要用自然语言查看、创建、修改�
 # 服务器运维
 
 通过独立 SSH 操作已配置的那台宿主机。
+`server_shell` 的 command 就是宿主机命令，不要再包 `ssh user@ip`。
 
 低风险命令（ls、pwd、cat、mkdir、echo、git status 等）调用 `server_shell` 后会立即执行，根据输出继续下一步。
 高风险命令（rm、mv、chmod、关机等）先展示给用户，等回复「确认」再执行。

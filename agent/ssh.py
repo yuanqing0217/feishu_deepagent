@@ -50,7 +50,7 @@ def run_ssh(command: str, on_long: Any = None) -> dict[str, Any]:
     port = os.getenv("SSH_PORT", "22").strip() or "22"
     user = os.getenv("SSH_USER", "").strip()
     password = os.getenv("SSH_PASSWORD", "").strip()
-    known_hosts = os.getenv("SSH_KNOWN_HOSTS", "").strip() or "/tmp/shuangxi_known_hosts"
+    known_hosts = _known_hosts_path()
     key_path = _key_path()
 
     args = [
@@ -61,6 +61,8 @@ def run_ssh(command: str, on_long: Any = None) -> dict[str, Any]:
         "ConnectTimeout=10",
         "-o",
         f"UserKnownHostsFile={known_hosts}",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
         "-o",
         "ServerAliveInterval=30",
         "-o",
@@ -162,6 +164,19 @@ def _clip(text: str, tail: bool = False) -> str:
     if tail:
         return "…(前面已省略)\n" + text[-MAX_OUTPUT:]
     return text[:MAX_OUTPUT] + "\n…(输出已截断)"
+
+
+def _known_hosts_path() -> str:
+    raw = os.getenv("SSH_KNOWN_HOSTS", "").strip()
+    if raw:
+        return raw
+    data = os.getenv("DATA_DIR", "").strip()
+    root = Path(data) if data else Path("/tmp")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        root = Path("/tmp")
+    return str(root / "ssh_known_hosts")
 
 
 def _usable_key(src: Path) -> str:
