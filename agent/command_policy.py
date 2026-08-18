@@ -64,12 +64,17 @@ DANGEROUS = re.compile(
 
 def is_safe_command(command: str) -> bool:
     command = (command or "").strip()
-    if not command or DANGEROUS.search(command):
+    visible = _strip_heredocs(command)
+    if not command or DANGEROUS.search(visible):
         return False
-    for part in _split_parts(command):
+    for part in _split_parts(visible):
         if not _safe_part(part):
             return False
     return True
+
+
+def _strip_heredocs(command: str) -> str:
+    return re.sub(r"<<-?\s*['\"]?(\w+)['\"]?.*?^\s*\1\s*$", "<<HEREDOC", command, flags=re.M | re.S)
 
 
 def _split_parts(command: str) -> list[str]:
