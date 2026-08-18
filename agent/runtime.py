@@ -27,7 +27,12 @@ SYSTEM = """你是「双席」职场 Deep Agent。用户在飞书里闲聊、发
 看图、解释已有照片不要调用 generate_image。
 若消息里带了附件正文，必须按用户指令处理该附件，不要忽略，也不要把全文贴回聊天。
 已加载的 Skill 按各自说明使用。服务器运维走 server_shell：低风险命令直接执行，高风险命令等用户确认。
-先规划再执行：需要落文档就调用 create_doc，需要待办就调用 create_task。
+先规划再执行：需要落文档就调用 create_doc。
+用户说提醒我、待办、任务、看看待办、完成某件事时走飞书任务：
+- 创建用 create_task。summary 只写要做的事，禁止把「下午一点」「明天」写进标题。时间放 due；用户要提醒则设 remind_minutes，到点提醒填 0。
+- 查看用 list_tasks。
+- 勾掉/完成用 complete_task，用标题关键词匹配。
+飞书任务中心会显示截止时间和提醒。回复里写清标题、截止时间和任务链接。
 给用户的最终回复用 Markdown：加粗、列表、分级标题都可以，飞书会渲染。不要输出 HTML，不要用 --- 分隔线。
 不要复述每条命令，不要粘贴完整日志。全部完成后用中文给出结果，带上文档和任务链接。
 普通闲聊可以直接用文字回答，不必调工具。不要编造链接。
@@ -97,14 +102,56 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "create_task",
-            "description": "为当前用户创建一条飞书任务。",
+            "description": "为当前用户创建一条飞书任务。标题只写事情本身；时间必须放 due，不要写进 summary。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "summary": {"type": "string"},
+                    "summary": {
+                        "type": "string",
+                        "description": "任务标题，只写要做的事，例如「实现自行迭代更新」。不要写时间。",
+                    },
                     "description": {"type": "string"},
+                    "due": {
+                        "type": "string",
+                        "description": "截止时间。可写自然语言（今天下午一点、明天9点、下周一）或 2026-08-19 13:00。用户说了几点/哪天就必须填。",
+                    },
+                    "remind_minutes": {
+                        "type": "integer",
+                        "description": "截止前多少分钟提醒。到点提醒填 0，提前半小时填 30。用户说提醒我时必填。",
+                    },
                 },
                 "required": ["summary"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_tasks",
+            "description": "查看当前用户由双席创建的飞书待办。用户问待办、任务列表、还有什么没做时使用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "completed": {
+                        "type": "boolean",
+                        "description": "false 只看未完成（默认），true 只看已完成。不传则只看未完成。",
+                    },
+                    "query": {"type": "string", "description": "按标题关键词筛选，可空。"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "complete_task",
+            "description": "把一条未完成待办标为已完成。用标题关键词或任务 guid。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "任务标题关键词，例如「自行迭代」。"},
+                    "guid": {"type": "string", "description": "已知任务 guid 时直接填。"},
+                },
             },
         },
     },
@@ -328,6 +375,19 @@ class DeepAgent:
                 summary=kw.get("summary", "待办"),
                 description=kw.get("description", ""),
                 assignee_open_id=user_open_id,
+                due=kw.get("due") or "",
+                remind_minutes=kw.get("remind_minutes"),
+                hint=user_text,
+            ),
+            "list_tasks": lambda **kw: self.tools.list_tasks(
+                assignee_open_id=user_open_id,
+                completed=kw.get("completed", False),
+                query=kw.get("query") or "",
+            ),
+            "complete_task": lambda **kw: self.tools.complete_task(
+                assignee_open_id=user_open_id,
+                query=kw.get("query") or "",
+                guid=kw.get("guid") or "",
             ),
             "generate_image": lambda **kw: self._generate_image(
                 chat_id, message_id, on_long, user_text, **kw

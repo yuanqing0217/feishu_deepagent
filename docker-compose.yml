@@ -7,6 +7,7 @@ services:
       - .env
     environment:
       TZ: Asia/Shanghai
+      DATA_DIR: /app/data
       http_proxy: ""
       https_proxy: ""
       HTTP_PROXY: ""
@@ -20,6 +21,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./ssh:/run/ssh:ro
+      - ./data:/app/data
     # 长连接是出站 WSS，不需要映射端口，也不要走宿主机 7890 代理
     logging:
       driver: json-file
