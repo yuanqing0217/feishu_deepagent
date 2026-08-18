@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -36,44 +37,107 @@ from agent.ssh import ssh_configured
 from agent.tools import FeishuTools
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
+CARD_TEXT_LIMIT = 28000
+MD_HINT_RE = re.compile(
+    r"(\*\*[^*]+\*\*|__[^_]+__|^#{1,6}\s|^\s*[-*]\s|^\s*\d+\.\s|```|^\s*> |\[[^\]]+\]\([^)]+\))",
+    re.M,
+)
 
 api_client: lark.Client | None = None
 agent: DeepAgent | None = None
 
 
 def send_text(chat_id: str, message_id: str, text: str) -> None:
-    if api_client is None:
+    text = (text or "").strip()
+    if not text or api_client is None:
         return
-    reply = (
-        ReplyMessageRequest.builder()
-        .message_id(message_id)
-        .request_body(
-            ReplyMessageRequestBody.builder()
-            .msg_type("text")
-            .content(json.dumps({"text": text}, ensure_ascii=False))
+    cleaned = _prepare_markdown(text)
+    if _looks_like_markdown(cleaned):
+        if _send_payload(chat_id, message_id, "interactive", _markdown_card_v2(cleaned)):
+            return
+        print(f"markdown card v2 failed chat={chat_id}, try v1")
+        if _send_payload(chat_id, message_id, "interactive", _markdown_card_v1(cleaned)):
+            return
+        print(f"markdown card failed chat={chat_id}, fallback to text")
+    _send_payload(chat_id, message_id, "text", {"text": cleaned})
+
+
+def _looks_like_markdown(text: str) -> bool:
+    if len(text) < 8:
+        return False
+    return bool(MD_HINT_RE.search(text)) or "\n- " in text or "\n* " in text
+
+
+def _prepare_markdown(text: str) -> str:
+    text = text.replace("\r\n", "\n").strip()
+    text = re.sub(r"^\s*-{3,}\s*$", "", text, flags=re.M)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _preview_line(text: str) -> str:
+    line = text.splitlines()[0] if text else "双席"
+    line = re.sub(r"[#*_>`]+", "", line).strip()
+    return (line or "双席")[:80]
+
+
+def _markdown_card_v2(text: str) -> dict:
+    return {
+        "schema": "2.0",
+        "config": {
+            "update_multi": True,
+            "width_mode": "fill",
+            "summary": {"content": _preview_line(text)},
+        },
+        "body": {
+            "direction": "vertical",
+            "elements": [{"tag": "markdown", "content": text[:CARD_TEXT_LIMIT]}],
+        },
+    }
+
+
+def _markdown_card_v1(text: str) -> dict:
+    return {
+        "config": {"wide_screen_mode": True},
+        "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": text[:CARD_TEXT_LIMIT]}}],
+    }
+
+
+def _send_payload(chat_id: str, message_id: str, msg_type: str, body: dict) -> bool:
+    if api_client is None:
+        return False
+    content = json.dumps(body, ensure_ascii=False)
+    if message_id:
+        reply = (
+            ReplyMessageRequest.builder()
+            .message_id(message_id)
+            .request_body(
+                ReplyMessageRequestBody.builder().msg_type(msg_type).content(content).build()
+            )
             .build()
         )
-        .build()
-    )
-    response = api_client.im.v1.message.reply(reply)
-    if response.success():
-        return
-    print(f"reply failed chat={chat_id} code={response.code} msg={response.msg}")
+        response = api_client.im.v1.message.reply(reply)
+        if response.success():
+            return True
+        print(f"reply failed chat={chat_id} type={msg_type} code={response.code} msg={response.msg}")
+    if not chat_id:
+        return False
     send = (
         CreateMessageRequest.builder()
         .receive_id_type("chat_id")
         .request_body(
             CreateMessageRequestBody.builder()
             .receive_id(chat_id)
-            .msg_type("text")
-            .content(json.dumps({"text": text}, ensure_ascii=False))
+            .msg_type(msg_type)
+            .content(content)
             .build()
         )
         .build()
     )
     created = api_client.im.v1.message.create(send)
-    if not created.success():
-        print(f"create message failed chat={chat_id} code={created.code} msg={created.msg}")
+    if created.success():
+        return True
+    print(f"create message failed chat={chat_id} type={msg_type} code={created.code} msg={created.msg}")
+    return False
 
 
 def sender_open_id(sender) -> str:
