@@ -31,7 +31,7 @@ from agent.inbox import (
     looks_like_instruction,
     wants_incoming_file,
 )
-from agent.memory import MAX_IMAGE_BYTES, chat_memory, is_resend_command, sniff_mime
+from agent.memory import MAX_IMAGE_BYTES, MAX_IMAGES, chat_memory, is_resend_command, sniff_mime
 from agent.runtime import DeepAgent
 from agent.ssh import ssh_configured
 from agent.tools import FeishuTools
@@ -247,25 +247,105 @@ def parse_image_payload(content: str) -> str:
     return str(data.get("image_key") or data.get("file_key") or "")
 
 
-def ingest_image(chat_id: str, message_id: str, open_id: str, image_key: str) -> None:
-    if agent is None or agent.tools is None:
-        send_text(chat_id, message_id, "模型还没就绪，请稍后再试。")
-        return
+def parse_post_payload(content: str) -> tuple[str, list[str]]:
     try:
-        raw = agent.tools.download_message_file(message_id, image_key, kind="image")
-    except Exception as exc:
-        print(f"download image failed: {exc}")
-        send_text(chat_id, message_id, f"照片下载失败：{exc}")
+        data = json.loads(content or "{}")
+    except json.JSONDecodeError:
+        return "", []
+    if not isinstance(data, dict):
+        return "", []
+    body = data
+    for lang in ("zh_cn", "zh_hk", "zh_tw", "en_us", "ja_jp"):
+        block = data.get(lang)
+        if isinstance(block, dict) and (block.get("content") or block.get("title")):
+            body = block
+            break
+    texts: list[str] = []
+    image_keys: list[str] = []
+    title = str(body.get("title") or "").strip()
+    if title:
+        texts.append(title)
+    _collect_post(body.get("content"), texts, image_keys)
+    seen: set[str] = set()
+    unique_keys: list[str] = []
+    for key in image_keys:
+        if key and key not in seen:
+            seen.add(key)
+            unique_keys.append(key)
+    return "\n".join(texts).strip(), unique_keys
+
+
+def _looks_like_post(content: str) -> bool:
+    raw = content or ""
+    if '"tag":"img"' not in raw and '"tag": "img"' not in raw and "image_key" not in raw:
+        return False
+    text, keys = parse_post_payload(raw)
+    return bool(text or keys)
+
+
+def _collect_post(node: object, texts: list[str], image_keys: list[str]) -> None:
+    if isinstance(node, list):
+        for item in node:
+            _collect_post(item, texts, image_keys)
         return
+    if not isinstance(node, dict):
+        return
+    tag = str(node.get("tag") or "")
+    if tag in {"text", "a", "md"}:
+        text = str(node.get("text") or "").strip()
+        if text:
+            texts.append(text)
+    elif tag == "at":
+        name = str(node.get("user_name") or node.get("text") or "").strip()
+        if name:
+            texts.append(f"@{name}")
+    elif tag in {"img", "media", "emotion"}:
+        key = node.get("image_key") or node.get("file_key") or node.get("imageKey")
+        if key:
+            image_keys.append(str(key))
+    for nested in (node.get("content"), node.get("elements"), node.get("children")):
+        if nested:
+            _collect_post(nested, texts, image_keys)
+
+
+def download_chat_image(message_id: str, image_key: str) -> dict | None:
+    if agent is None or agent.tools is None or not image_key:
+        return None
+    raw = b""
+    last_error = ""
+    for kind in ("image", "file"):
+        try:
+            raw = agent.tools.download_message_file(message_id, image_key, kind=kind)
+            if raw:
+                break
+        except Exception as exc:
+            last_error = str(exc)
+            print(f"download {kind} failed key={image_key}: {exc}")
+    if not raw:
+        raise RuntimeError(last_error or "empty body")
     if len(raw) > MAX_IMAGE_BYTES:
-        send_text(chat_id, message_id, "照片超过 8MB，请压缩后再发。")
-        return
-    image = {
+        raise RuntimeError("照片超过 8MB，请压缩后再发。")
+    return {
         "message_id": message_id,
         "name": "照片",
         "mime": sniff_mime(raw),
         "data": raw,
     }
+
+
+def ingest_image(chat_id: str, message_id: str, open_id: str, image_key: str) -> None:
+    if agent is None or agent.tools is None:
+        send_text(chat_id, message_id, "模型还没就绪，请稍后再试。")
+        return
+    try:
+        image = download_chat_image(message_id, image_key)
+    except Exception as exc:
+        print(f"download image failed: {exc}")
+        send_text(chat_id, message_id, f"照片下载失败：{exc}")
+        return
+    if not image:
+        send_text(chat_id, message_id, "没有读到照片，请再发一次。")
+        return
     intent = inbox.pop_intent(chat_id)
     if intent:
         send_text(
@@ -296,13 +376,77 @@ def handle_image_message(chat_id: str, message_id: str, open_id: str, content: s
         send_text(chat_id, message_id, f"处理照片失败：{exc}")
 
 
+def handle_post_message(
+    chat_id: str,
+    message_id: str,
+    open_id: str,
+    content: str,
+    parent_id: str = "",
+) -> None:
+    try:
+        text, image_keys = parse_post_payload(content)
+        print(f"received post text={text!r} images={len(image_keys)} parent={parent_id!r}")
+        images: list[dict] = []
+        errors: list[str] = []
+        for key in image_keys[:MAX_IMAGES]:
+            try:
+                image = download_chat_image(message_id, key)
+            except Exception as exc:
+                errors.append(str(exc))
+                continue
+            if image:
+                images.append(image)
+        if not text and not images:
+            detail = errors[0] if errors else "没有读到图文内容，请再发一次。"
+            send_text(chat_id, message_id, detail)
+            return
+        if not text:
+            if errors:
+                send_text(chat_id, message_id, f"部分照片下载失败：{errors[0]}")
+            intent = inbox.pop_intent(chat_id)
+            if intent:
+                send_text(
+                    chat_id,
+                    message_id,
+                    run_agent(
+                        intent,
+                        open_id,
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        images=images,
+                    ),
+                )
+                return
+            for image in images:
+                chat_memory.put_image(chat_id, image)
+            send_text(chat_id, message_id, "收到照片，直接问就行。")
+            return
+        handle_text_message(
+            chat_id,
+            message_id,
+            open_id,
+            text,
+            parent_id=parent_id,
+            images=images,
+        )
+    except Exception as exc:
+        print(f"post handler failed: {exc}")
+        send_text(chat_id, message_id, f"处理图文失败：{exc}")
+
+
 def handle_text_message(
-    chat_id: str, message_id: str, open_id: str, text: str, parent_id: str = ""
+    chat_id: str,
+    message_id: str,
+    open_id: str,
+    text: str,
+    parent_id: str = "",
+    images: list | None = None,
 ) -> None:
     try:
         if agent is None or not agent.ready:
             send_text(chat_id, message_id, "模型还没就绪，请稍后再试。")
             return
+        incoming = [item for item in (images or []) if item]
         pending_ssh = inbox.peek_ssh(chat_id)
         if pending_ssh and is_confirm_command(text):
             pending = inbox.pop_ssh(chat_id) or pending_ssh
@@ -360,24 +504,13 @@ def handle_text_message(
                     chat_id=chat_id,
                     message_id=message_id,
                     parent_id=parent_id,
+                    images=incoming or None,
                 ),
             )
             return
         quoted_image = chat_memory.find_image(chat_id, parent_id=parent_id) if parent_id else None
-        if quoted_image:
-            send_text(
-                chat_id,
-                message_id,
-                run_agent(
-                    text,
-                    open_id,
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    parent_id=parent_id,
-                    images=[quoted_image],
-                ),
-            )
-            return
+        if quoted_image and not incoming:
+            incoming = [quoted_image]
         pending = inbox.find_file(chat_id, text=text)
         if pending and looks_like_instruction(text):
             send_text(
@@ -391,10 +524,16 @@ def handle_text_message(
                     chat_id=chat_id,
                     message_id=message_id,
                     parent_id=parent_id,
+                    images=incoming or None,
                 ),
             )
             return
-        if wants_incoming_file(text) and inbox.find_file(chat_id) is None and not chat_memory.images(chat_id):
+        if (
+            wants_incoming_file(text)
+            and inbox.find_file(chat_id) is None
+            and not incoming
+            and not chat_memory.images(chat_id)
+        ):
             inbox.put_intent(chat_id, text)
             send_text(chat_id, message_id, "请把 Word / PDF / 照片发过来，收到后按你的要求处理。")
             return
@@ -407,6 +546,7 @@ def handle_text_message(
                 chat_id=chat_id,
                 message_id=message_id,
                 parent_id=parent_id,
+                images=incoming or None,
             ),
         )
     except Exception as exc:
@@ -466,8 +606,25 @@ def on_message(data: lark.im.v1.P2ImMessageReceiveV1) -> None:
         ).start()
         return
 
+    if msg_type == "post" or _looks_like_post(message.content or ""):
+        threading.Thread(
+            target=handle_post_message,
+            args=(
+                message.chat_id,
+                message.message_id,
+                open_id,
+                message.content or "",
+                message.parent_id or "",
+            ),
+            daemon=True,
+        ).start()
+        return
+
     if msg_type in {"media", "audio", "video"}:
         send_text(message.chat_id, message.message_id, "音视频还不能处理，请发照片、Word 或 PDF。")
+        return
+
+    print(f"ignored message type={msg_type}")
 
 
 def main() -> None:
