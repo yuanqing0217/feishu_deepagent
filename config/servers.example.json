@@ -2,7 +2,7 @@
   "local": "primary",
   "default": "primary",
   "project_path": "/root/feishu_deepagent",
-  "health_port": 18080,
+  "health_port": 27979,
   "servers": {
     "primary": {
       "label": "主服务器",
@@ -13,7 +13,7 @@
       "key_path": "",
       "password": "你的root密码",
       "aliases": ["主", "主机", "primary", "main"],
-      "health_url": "http://主服务器公网IP:18080/health",
+      "health_url": "http://主服务器公网IP:27979/health",
       "self_host": true
     },
     "standby": {
@@ -25,7 +25,7 @@
       "key_path": "",
       "password": "你的root密码",
       "aliases": ["备", "备用", "standby", "backup"],
-      "health_url": "http://备用服务器公网IP:18080/health",
+      "health_url": "http://备用服务器公网IP:27979/health",
       "self_host": true
     }
   }

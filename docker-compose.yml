@@ -8,7 +8,7 @@ services:
     environment:
       TZ: Asia/Shanghai
       DATA_DIR: /app/data
-      HEALTH_PORT: "18080"
+      HEALTH_PORT: "27979"
       http_proxy: ""
       https_proxy: ""
       HTTP_PROXY: ""
@@ -21,7 +21,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "${HEALTH_PORT:-18080}:18080"
+      - "${HEALTH_PORT:-27979}:${HEALTH_PORT:-27979}"
     volumes:
       - ./ssh:/run/ssh:ro
       - ./data:/app/data

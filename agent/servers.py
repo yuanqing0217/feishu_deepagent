@@ -66,9 +66,9 @@ def project_path() -> str:
 
 def health_port() -> int:
     try:
-        return int(load_config().get("health_port") or os.getenv("HEALTH_PORT", "18080"))
+        return int(load_config().get("health_port") or os.getenv("HEALTH_PORT", "27979"))
     except ValueError:
-        return 18080
+        return 27979
 
 
 def list_server_ids() -> list[str]:
