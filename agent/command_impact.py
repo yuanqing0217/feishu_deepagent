@@ -29,7 +29,7 @@ FATAL_HOST = re.compile(
 )
 
 
-def classify_command(command: str) -> dict[str, Any]:
+def classify_command(command: str, server_id: str | None = None) -> dict[str, Any]:
     command = (command or "").strip()
     if not command:
         return {"level": "none", "reason": "空命令", "source": "rules"}
@@ -51,6 +51,18 @@ def classify_command(command: str) -> dict[str, Any]:
     if re.search(r"\b(docker|systemctl|reboot|shutdown|halt|poweroff|compose)\b", visible, re.I):
         return {"level": "fatal", "reason": "无法判断影响，已拦截", "source": "fallback"}
     return {"level": "none", "reason": "未识别为会影响双席服务", "source": "fallback"}
+
+
+def needs_detach(command: str, server_id: str | None = None) -> bool:
+    impact = classify_command(command, server_id)
+    if str(impact.get("level") or "") != "restart":
+        return False
+    try:
+        from agent.servers import is_self_host
+
+        return is_self_host(server_id)
+    except Exception:
+        return True
 
 
 def classify_by_rules(command: str) -> dict[str, Any] | None:

@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
 
 from agent.env import load_env
 from agent.extract import extract_text
+from agent.health_server import start_health_server
 from agent.imagegen import model_catalog
 from agent.inbox import (
     inbox,
@@ -33,6 +34,7 @@ from agent.inbox import (
 )
 from agent.memory import MAX_IMAGE_BYTES, MAX_IMAGES, chat_memory, is_resend_command, sniff_mime
 from agent.runtime import DeepAgent
+from agent.servers import health_port, list_server_ids, local_id
 from agent.ssh import ssh_configured
 from agent.tools import FeishuTools
 
@@ -45,6 +47,7 @@ MD_HINT_RE = re.compile(
 
 api_client: lark.Client | None = None
 agent: DeepAgent | None = None
+_ws_alive = False
 
 
 def send_text(chat_id: str, message_id: str, text: str) -> None:
@@ -461,6 +464,7 @@ def handle_text_message(
                 goal,
                 command,
                 on_long=lambda msg: send_text(chat_id, message_id, msg),
+                server_id=str(pending.get("server_id") or ""),
             )
             send_text(chat_id, message_id, summary)
             return
@@ -650,6 +654,20 @@ def main() -> None:
     print("SSH ready" if ssh_configured() else "SSH not configured")
     names = ", ".join(skill.name for skill in agent.skills) or "(none)"
     print(f"Skills loaded: {names}")
+    role = local_id()
+    print(f"Server role: {role} ({', '.join(list_server_ids()) or 'single'})")
+
+    def health_status() -> dict:
+        return {
+            "ok": _ws_alive and agent is not None and agent.ready,
+            "role": role,
+            "ws_alive": _ws_alive,
+            "llm_ready": bool(agent and agent.ready),
+        }
+
+    hp = health_port()
+    if start_health_server(hp, health_status):
+        print(f"Health endpoint: :{hp}/health")
 
     handler = (
         lark.EventDispatcherHandler.builder("", "")
@@ -663,6 +681,8 @@ def main() -> None:
         log_level=lark.LogLevel.INFO,
     )
     print("Long connection running.")
+    global _ws_alive
+    _ws_alive = True
     client.start()
 
 

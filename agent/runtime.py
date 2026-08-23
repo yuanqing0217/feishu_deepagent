@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from agent.command_impact import needs_detach
 from agent.imagegen import generate_image
 from agent.inbox import inbox
 from agent.memory import chat_memory, image_to_data_url, sniff_mime
+from agent.qrdecode import decode_images
 from agent.skills import load_skills, merge_tools, skill_system
-from agent.ssh import run_ssh
+from agent.ssh import ssh_configured
 from agent.tools import FeishuTools
 
 WEEKDAYS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
@@ -25,8 +28,9 @@ SYSTEM = """你是「双席」职场 Deep Agent。用户在飞书里闲聊、发
 若消息里带了照片，必须结合图片回答，不要假装看不见，也不要把原图描述成一篇长文。
 用户要画图、生成海报/头像/插画，或把描述画出来时，调用 generate_image；prompt 写成完整画面（主体、风格、构图、色彩）。不必指定用哪个生图模型。图会直接发到飞书，最终回复只需一句短说明，不要输出图片链接。
 看图、解释已有照片不要调用 generate_image。
+用户问二维码内容、跳转链接、扫出来是什么时，调用 decode_qr，把解码出的原文（URL 或文本）告诉用户。不要为了解码去宿主机 apt-get / 安装 zbar，聊天里的图不在那台机器上。
 若消息里带了附件正文，必须按用户指令处理该附件，不要忽略，也不要把全文贴回聊天。
-已加载的 Skill 按各自说明使用。服务器运维走 server_shell：低风险命令直接执行，高风险命令等用户确认。
+已加载的 Skill 按各自说明使用。服务器运维走 server_shell / list_servers / probe_servers：未指明主备时工具会自动比对两台服务器再执行。低风险命令直接执行，高风险等确认。识图、解二维码不要走 server_shell。
 先规划再执行：需要落文档就调用 create_doc。
 用户说提醒我、待办、任务、看看待办、完成某件事时走飞书任务：
 - 创建用 create_task。summary 只写要做的事，禁止把「下午一点」「明天」写进标题。时间放 due；用户要提醒则设 remind_minutes，到点提醒填 0。
@@ -186,6 +190,14 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "decode_qr",
+            "description": "解码当前会话里最近照片中的二维码，返回原始内容（URL 或文本）。用户问二维码链接、扫码结果时使用。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
 ]
 
 
@@ -265,6 +277,18 @@ class DeepAgent:
             topic_hint = "本次为延续对话，请承接近期上下文。"
         elif attach:
             topic_hint = "用户正在围绕这些照片提问。"
+        if attach and _wants_qr(user_text):
+            decoded = decode_images(attach)
+            if decoded.get("ok"):
+                user_content = (
+                    f"{user_content}\n\n系统已从照片解码二维码，原文如下，直接据此回答，"
+                    f"不必再装软件：\n{json.dumps(decoded.get('payloads'), ensure_ascii=False)}"
+                )
+            else:
+                user_content = (
+                    f"{user_content}\n\n系统未能自动解出二维码（{decoded.get('error')}）。"
+                    "可再调用 decode_qr。禁止为此去宿主机安装 zbar。"
+                )
         messages: list[dict[str, Any]] = [
             {
                 "role": "system",
@@ -320,9 +344,18 @@ class DeepAgent:
         goal: str,
         first_command: str,
         on_long: Callable[[str], None] | None = None,
+        server_id: str = "",
     ) -> str:
         first_command = first_command.strip()
-        first = run_ssh(first_command, on_long=on_long)
+        from agent.servers import run_ssh as servers_run_ssh
+
+        sid = (server_id or "").strip()
+        first = servers_run_ssh(
+            first_command,
+            server_id=sid or None,
+            on_long=on_long,
+            detach=needs_detach(first_command, sid or None),
+        )
         now = format_now()
         extra = skill_system(self.skills)
         user_content = (
@@ -337,6 +370,7 @@ class DeepAgent:
                 "content": (
                     f"{SYSTEM}\n{extra}\n当前北京时间：{now['display']}（{now['iso']}）。\n"
                     "server_shell 现在会立即执行。最后给用户的回复要短，只写结论。"
+                    "若用户目标是识图或解二维码，不要继续 apt-get / 安装 zbar，直接说明应使用 decode_qr。"
                 ).strip(),
             },
             {"role": "user", "content": user_content},
@@ -392,6 +426,7 @@ class DeepAgent:
             "generate_image": lambda **kw: self._generate_image(
                 chat_id, message_id, on_long, user_text, **kw
             ),
+            "decode_qr": lambda **_kw: decode_images(chat_memory.images(chat_id)),
         }
         ctx = {"chat_id": chat_id, "user_text": user_text, "execute": execute, "on_long": on_long}
         for skill in self.skills:
@@ -566,6 +601,10 @@ class DeepAgent:
                 f"方舟接口 {resp.status_code}，模型 {model}。{detail or resp.reason_phrase}"
             )
         return resp.json()
+
+
+def _wants_qr(text: str) -> bool:
+    return bool(re.search(r"二维码|扫码|QR\s*码|qr\s*code", text or "", re.I))
 
 
 def _user_message(text: str, images: list[dict[str, Any]]) -> dict[str, Any]:

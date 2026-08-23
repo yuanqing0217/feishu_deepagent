@@ -1,0 +1,32 @@
+{
+  "local": "primary",
+  "default": "primary",
+  "project_path": "/root/feishu_deepagent",
+  "health_port": 18080,
+  "servers": {
+    "primary": {
+      "label": "主服务器",
+      "local_host": "host.docker.internal",
+      "host": "主服务器公网IP",
+      "port": 22,
+      "user": "root",
+      "key_path": "/run/ssh/primary_ed25519",
+      "host_key_path": "/root/feishu_deepagent/ssh/primary_ed25519",
+      "aliases": ["主", "主机", "primary", "main"],
+      "health_url": "http://主服务器公网IP:18080/health",
+      "self_host": true
+    },
+    "standby": {
+      "label": "备用服务器",
+      "local_host": "host.docker.internal",
+      "host": "备用服务器公网IP",
+      "port": 22,
+      "user": "root",
+      "key_path": "/run/ssh/standby_ed25519",
+      "host_key_path": "/root/feishu_deepagent/ssh/standby_ed25519",
+      "aliases": ["备", "备用", "standby", "backup"],
+      "health_url": "http://备用服务器公网IP:18080/health",
+      "self_host": true
+    }
+  }
+}

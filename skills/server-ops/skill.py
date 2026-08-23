@@ -1,22 +1,31 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
-from agent.command_impact import classify_command
+from agent.command_impact import classify_command, needs_detach
 from agent.command_policy import is_safe_command
 from agent.inbox import inbox
-from agent.ssh import run_ssh, ssh_configured, ssh_target
+from agent.servers import (
+    list_server_ids,
+    probe_path,
+    resolve_for_request,
+    run_ssh,
+    server_status,
+    ssh_target,
+)
+from agent.ssh import ssh_configured
+from agent.standby_sync import should_sync_after, sync_standby
 
 NAME = "server-ops"
 
 SYSTEM = """已加载 Skill「服务器运维」。
-用户要查看或改动这台宿主机时，调用 server_shell。
-command 写宿主机上要执行的 shell，例如 ls /root、mkdir -p /root/飞书目录。不要再包一层 ssh，也不要写公网 IP 和端口；工具已经连上这台机器。
-ls、pwd、cat、mkdir、echo 等低风险命令会立即执行；根据输出继续下一步，不必等确认。
-rm、mv、chmod、关机等高风险命令必须等用户回复「确认」。
-会重建双席容器、但服务还能再起来的命令（docker compose up --build、restart、跑 deploy.sh）可以执行：先等确认，再放到宿主机后台跑。当前容器被换掉后任务继续，新容器会自己起来。
-会让服务停掉且不会自己起来的命令（compose down 且没有 up、docker stop/rm 且没有再拉起、关机、删项目）禁止执行。
-面向用户的回复只要结论：做了什么、结果如何。不要列出每一步命令，不要粘贴完整终端输出。
+主备两台服务器均可管控；未指明时由工具自动比对（路径探测、别名）再选机。
+- server_shell：在指定或自动选择的服务器上执行 shell。command 不要再包一层 ssh。
+- list_servers：查看两台服务器 SSH / 双席容器 / 健康检查状态。
+- probe_servers：比对两台服务器上某路径是否存在（用于「看下 test 文件夹」类需求）。
+低风险命令立即执行；高风险等用户「确认」。会重建本机双席的命令在本机后台执行。
+识图、解二维码不要走 server_shell。面向用户只写结论，不要贴长终端输出。
 """
 
 TOOLS = [
@@ -24,20 +33,46 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "server_shell",
-            "description": "在宿主机经 SSH 执行一条 shell 命令。低风险命令立即执行并返回输出；高风险命令先登记，等用户回复「确认」。会重建双席的命令将在宿主机后台执行。",
+            "description": "在主/备服务器上经 SSH 执行 shell。server 可填 primary/standby/主/备，或 auto 自动选机。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "完整 shell 命令，例如 ls -la /root 或 mkdir -p /root/test",
+                        "description": "完整 shell，例如 ls -la /root/test",
+                    },
+                    "server": {
+                        "type": "string",
+                        "description": "primary / standby / 主 / 备 / auto（默认 auto）",
                     },
                     "reason": {"type": "string", "description": "这条命令要解决什么"},
                 },
                 "required": ["command"],
             },
         },
-    }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_servers",
+            "description": "列出已配置服务器及 SSH、双席容器、健康检查状态。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "probe_servers",
+            "description": "在两台服务器上探测路径是否存在并返回预览。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "例如 /root/test"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
 ]
 
 
@@ -47,16 +82,13 @@ def bind(ctx: dict[str, Any]) -> dict[str, Callable[..., dict[str, Any]]]:
     execute = bool(ctx.get("execute"))
     on_long = ctx.get("on_long")
 
-    def server_shell(command: str = "", reason: str = "", **_kw: Any) -> dict[str, Any]:
-        command = (command or "").strip()
-        if not command:
-            return {"ok": False, "error": "命令为空"}
-        if not ssh_configured():
-            return {
-                "ok": False,
-                "error": "未配置 SSH。请在服务器 .env 填写 SSH_HOST、SSH_USER，以及 SSH_KEY_PATH 或 SSH_PASSWORD。",
-            }
-        impact = classify_command(command)
+    def _run_on_server(
+        command: str,
+        server_id: str,
+        reason: str,
+        force_execute: bool = False,
+    ) -> dict[str, Any]:
+        impact = classify_command(command, server_id)
         level = str(impact.get("level") or "none")
         if level == "fatal":
             return {
@@ -64,34 +96,114 @@ def bind(ctx: dict[str, Any]) -> dict[str, Callable[..., dict[str, Any]]]:
                 "blocked": True,
                 "impact": impact,
                 "command": command,
+                "server_id": server_id,
+                "target": ssh_target(server_id),
                 "error": (
                     f"拒绝执行：{impact.get('reason') or '这条命令会让双席停掉且不会自己起来。'}"
                 ),
             }
-        if not execute and not is_safe_command(command):
+        if not force_execute and not execute and not is_safe_command(command):
             if not chat_id:
                 return {"ok": False, "error": "缺少会话 ID，无法等待确认。"}
-            inbox.put_ssh(chat_id, command, reason, goal=goal)
-            hint = "高风险命令已登记，尚未执行。向用户写出这条命令，请回复「确认」或「取消」。"
+            inbox.put_ssh(chat_id, command, reason, goal=goal, server_id=server_id)
+            hint = "高风险命令已登记，尚未执行。请用户回复「确认」或「取消」。"
             if level == "restart":
                 hint = (
                     "这条命令会重建双席容器，确认后将在宿主机后台执行。"
-                    "当前连接会短暂断开，重建完成后服务会自动上线。请回复「确认」或「取消」。"
+                    "当前连接可能短暂断开。请回复「确认」或「取消」。"
                 )
             return {
                 "ok": True,
                 "waiting_confirm": True,
                 "command": command,
                 "reason": reason,
-                "target": ssh_target(),
+                "server_id": server_id,
+                "target": ssh_target(server_id),
                 "safe": False,
                 "impact": impact,
                 "hint": hint,
             }
-        result = run_ssh(command, on_long=on_long, detach=(level == "restart"))
+        result = run_ssh(
+            command,
+            server_id=server_id,
+            on_long=on_long,
+            detach=needs_detach(command, server_id),
+        )
         result["reason"] = reason
         result["safe"] = is_safe_command(command)
         result["impact"] = impact
+        if should_sync_after(command, server_id, result):
+            sync_info = sync_standby(on_long=on_long)
+            result["standby_sync"] = sync_info
         return result
 
-    return {"server_shell": server_shell}
+    def server_shell(
+        command: str = "",
+        reason: str = "",
+        server: str = "auto",
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        command = (command or "").strip()
+        if not command:
+            return {"ok": False, "error": "命令为空"}
+        if not ssh_configured():
+            return {
+                "ok": False,
+                "error": "未配置 SSH。请在 data/servers.json 或 .env 填写主备服务器连接信息。",
+            }
+        if _is_qr_install(command):
+            return {
+                "ok": False,
+                "blocked": True,
+                "command": command,
+                "error": (
+                    "解二维码请用 decode_qr。飞书里的照片在机器人会话里，不在宿主机上，"
+                    "装 zbar 也扫不到那张图。"
+                ),
+            }
+        targets, meta = resolve_for_request(goal, command, server)
+        if meta.get("error"):
+            return {"ok": False, "error": meta["error"], "meta": meta}
+        if not targets:
+            return {"ok": False, "error": "未能选择目标服务器", "meta": meta}
+
+        if len(targets) == 1:
+            out = _run_on_server(command, targets[0], reason)
+            out["resolve"] = meta
+            return out
+
+        merged: dict[str, Any] = {"ok": True, "multi": True, "resolve": meta, "results": []}
+        for sid in targets:
+            part = _run_on_server(command, sid, reason)
+            merged["results"].append(part)
+            if not part.get("ok"):
+                merged["ok"] = False
+        return merged
+
+    def list_servers(**_kw: Any) -> dict[str, Any]:
+        if not ssh_configured():
+            return {"ok": False, "error": "未配置 SSH"}
+        rows = server_status()
+        return {"ok": True, "servers": rows}
+
+    def probe_servers(path: str = "", **_kw: Any) -> dict[str, Any]:
+        path = (path or "").strip()
+        if not path:
+            return {"ok": False, "error": "path 为空"}
+        if not ssh_configured():
+            return {"ok": False, "error": "未配置 SSH"}
+        probes = probe_path(path)
+        return {"ok": True, "path": path, "probes": probes}
+
+    return {
+        "server_shell": server_shell,
+        "list_servers": list_servers,
+        "probe_servers": probe_servers,
+    }
+
+
+_QR_INSTALL_RE = re.compile(r"\b(zbarimg|zbar-tools|zbar|zxing|qrencode)\b", re.I)
+
+
+def _is_qr_install(command: str) -> bool:
+    return bool(_QR_INSTALL_RE.search(command or ""))
