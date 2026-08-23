@@ -19,7 +19,7 @@ description: 主备服务器运维。查看/修改两台服务器文件、连续
 
 低风险命令立即执行；高风险等用户「确认」。
 在本机执行会重建双席的命令时，确认后在宿主机后台跑，避免跟当前容器绑死。
-主服务器 `docker compose build` / `up --build` 成功后，会自动把镜像与项目同步到备机（不启动备机 agent）。
+主服务器 `docker compose build` / `up --build` 成功后自动同步备机：rsync 增量传文件；镜像仅在备机没有相同 ID 时传输；`.env` 同步后自动改为 `SERVER_ROLE=standby` 与 `PRIMARY_HEALTH_URL`。不启动备机 agent。
 备机由宿主机 `scripts/standby_watchdog.sh` 探测主机健康，主机挂掉后本地 `docker compose up -d` 接管飞书长连接。
 
 不要在没有输出的情况下声称已经成功。

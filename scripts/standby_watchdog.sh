@@ -6,6 +6,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+if [ -z "${PRIMARY_HEALTH_URL:-}" ] && [ -f "$ROOT/.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT/.env"
+  set +a
+fi
+
 PRIMARY_HEALTH_URL="${PRIMARY_HEALTH_URL:-}"
 FAIL_THRESHOLD="${FAIL_THRESHOLD:-3}"
 STATE_DIR="${STATE_DIR:-$ROOT/data}"

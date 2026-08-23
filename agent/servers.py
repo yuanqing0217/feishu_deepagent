@@ -122,6 +122,15 @@ def ssh_target(server_id: str) -> str:
     return f"{conn['user']}@{conn['host']}:{conn['port']}"
 
 
+def primary_health_url() -> str:
+    item = get_server("primary") or {}
+    return str(item.get("health_url") or "").strip()
+
+
+def standby_role_env() -> str:
+    return str(os.getenv("STANDBY_SERVER_ROLE", "standby")).strip() or "standby"
+
+
 def is_self_host(server_id: str | None = None) -> bool:
     sid = server_id or local_id()
     if sid != local_id():
