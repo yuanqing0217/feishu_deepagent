@@ -4,7 +4,6 @@ import os
 import subprocess
 import threading
 import time
-from pathlib import Path
 from typing import Any, Callable
 
 DEFAULT_TIMEOUT = 120
@@ -27,21 +26,10 @@ def run_ssh(
     if not key_path and not password:
         return {"ok": False, "error": "SSH 未配置密钥或密码"}
 
-    host = str(conn["host"])
-    port = str(conn.get("port") or "22")
-    user = str(conn["user"])
-    known_hosts = str(conn.get("known_hosts") or "").strip()
-
-    ssh_cmd = ["ssh", "-p", port, "-o", "StrictHostKeyChecking=accept-new"]
-    if known_hosts:
-        ssh_cmd.extend(["-o", f"UserKnownHostsFile={known_hosts}"])
-    if key_path:
-        ssh_cmd.extend(["-i", key_path])
-    ssh_cmd.append(f"{user}@{host}")
-    ssh_cmd.append(command)
+    ssh_cmd, env = _build_ssh_command(conn, command)
 
     if detach:
-        return _run_detached(ssh_cmd, on_long, on_complete)
+        return _run_detached(ssh_cmd, env, on_long, on_complete)
 
     try:
         proc = subprocess.run(
@@ -49,6 +37,7 @@ def run_ssh(
             capture_output=True,
             text=True,
             timeout=DEFAULT_TIMEOUT,
+            env=env,
         )
         return {
             "ok": proc.returncode == 0,
@@ -95,8 +84,32 @@ def _legacy_conn() -> dict[str, Any]:
     }
 
 
+def _build_ssh_command(conn: dict[str, Any], command: str) -> tuple[list[str], dict[str, str]]:
+    host = str(conn["host"])
+    port = str(conn.get("port") or "22")
+    user = str(conn["user"])
+    key_path = str(conn.get("key_path") or "").strip()
+    password = str(conn.get("password") or "").strip()
+    known_hosts = str(conn.get("known_hosts") or "").strip()
+
+    ssh_cmd = ["ssh", "-p", port, "-o", "StrictHostKeyChecking=accept-new"]
+    if known_hosts:
+        ssh_cmd.extend(["-o", f"UserKnownHostsFile={known_hosts}"])
+    if key_path:
+        ssh_cmd.extend(["-i", key_path])
+    ssh_cmd.append(f"{user}@{host}")
+    ssh_cmd.append(command)
+
+    env = dict(os.environ)
+    if password:
+        env["SSHPASS"] = password
+        ssh_cmd = ["sshpass", "-e"] + ssh_cmd
+    return ssh_cmd, env
+
+
 def _run_detached(
     ssh_cmd: list[str],
+    env: dict[str, str],
     on_long: Callable[[str], None] | None,
     on_complete: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
@@ -105,7 +118,13 @@ def _run_detached(
 
     def _worker() -> None:
         try:
-            proc = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=3600)
+            proc = subprocess.run(
+                ssh_cmd,
+                capture_output=True,
+                text=True,
+                timeout=3600,
+                env=env,
+            )
             msg = (proc.stdout or proc.stderr or "").strip()[:500]
             if proc.returncode == 0:
                 if on_complete:

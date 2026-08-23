@@ -263,6 +263,16 @@ def _extract_paths(user_text: str, command: str) -> list[str]:
     return paths
 
 
+def _resolve_password(item: dict[str, Any]) -> str:
+    raw = str(item.get("password") or "").strip()
+    if raw and raw != "你的root密码":
+        return raw
+    env_name = str(item.get("password_env") or "").strip()
+    if env_name:
+        return os.getenv(env_name, "").strip()
+    return os.getenv("SSH_PASSWORD", "").strip()
+
+
 def _connection(server_id: str) -> dict[str, Any]:
     item = get_server(server_id) or {}
     is_local = server_id == local_id()
@@ -270,7 +280,7 @@ def _connection(server_id: str) -> dict[str, Any]:
     port = str(item.get("port") or "22")
     user = str(item.get("user") or "root")
     key_path = str(item.get("key_path") or "").strip()
-    password = str(item.get("password") or "").strip()
+    password = _resolve_password(item)
     if not host or not user:
         raise ValueError(f"服务器 {server_id} 缺少 host/user")
     if not key_path and not password:
@@ -286,7 +296,11 @@ def _connection(server_id: str) -> dict[str, Any]:
 
 
 def _credentials_ok(item: dict[str, Any]) -> bool:
-    return bool((item.get("key_path") and Path(str(item["key_path"])).is_file()) or item.get("password"))
+    key_path = str(item.get("key_path") or "").strip()
+    if key_path and Path(key_path).is_file():
+        return True
+    pwd = _resolve_password(item)
+    return bool(pwd and pwd != "你的root密码")
 
 
 def _config_path() -> Path:
