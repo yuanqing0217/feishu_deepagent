@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import threading
 from pathlib import Path
 from typing import Any
@@ -150,9 +151,8 @@ def run_ssh(
         return {"ok": False, "error": f"未知服务器：{sid}"}
     on_complete = None
     if detach and is_compose_build(command) and is_self_host(sid):
-        from agent.standby_sync import sync_standby
-
-        on_complete = lambda: sync_standby(on_long=on_long, detach=False)
+        command = wrap_host_deploy_with_sync(command)
+        detach = False
     result = _run_ssh_impl(
         command,
         conn=_connection(sid),
@@ -250,11 +250,21 @@ def resolve_for_request(
     return [default_id()], meta
 
 
+def wrap_host_deploy_with_sync(command: str) -> str:
+    """在宿主机 nohup 执行 build/up，结束后同步备机，避免容器重建杀掉同步任务。"""
+    project = project_path()
+    sync_sh = f"{project}/scripts/sync_to_standby.sh"
+    inner = f"cd {shlex.quote(project)} && {command} && bash {shlex.quote(sync_sh)}"
+    log = f"{project}/data/sync.log"
+    return f"nohup bash -c {shlex.quote(inner)} >> {shlex.quote(log)} 2>&1 &"
+
+
 def is_compose_build(command: str) -> bool:
     text = command or ""
     return bool(
         re.search(r"\bdocker\s+compose\b[^\n]*\b(build|up\b)", text, re.I)
         or re.search(r"\bdocker-compose\b[^\n]*(build|up\b)", text, re.I)
+        or re.search(r"\bdocker\s+build\b", text, re.I)
     )
 
 

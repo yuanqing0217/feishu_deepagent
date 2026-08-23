@@ -40,6 +40,8 @@ def sync_standby(
     standby_item = get_server(standby) or {}
     project = project_path()
     host = str(standby_item.get("host") or "")
+    if not host or "公网IP" in host:
+        return {"ok": False, "error": f"备机 host 未配置或为占位符：{host or '(空)'}"}
     port = str(standby_item.get("port") or "22")
     user = str(standby_item.get("user") or "root")
     password = _resolve_password(standby_item)
@@ -72,6 +74,8 @@ def sync_standby(
     script = f"""
 set -euo pipefail
 {auth_export}
+command -v sshpass >/dev/null || {{ echo "HOST_MISSING_SSHPASS"; exit 1; }}
+command -v rsync >/dev/null || {{ echo "HOST_MISSING_RSYNC"; exit 1; }}
 PROJECT={shlex.quote(project)}
 REMOTE={shlex.quote(remote)}
 STANDBY_ROLE={shlex.quote(standby_role)}
@@ -95,6 +99,7 @@ else
   rm -f "$TMP"
   echo IMAGE_SYNCED
 fi
+{ssh_base} "$REMOTE" "mkdir -p '$PROJECT'"
 rsync -az --delete-delay \\
   --exclude '.git' --exclude 'data/tasks.json' --exclude '__pycache__' --exclude '.venv' \\
   -e "{rsync_ssh}" "$PROJECT/" "$REMOTE:$PROJECT/"
