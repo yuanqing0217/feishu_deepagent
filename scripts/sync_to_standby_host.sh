@@ -152,6 +152,19 @@ rsync -az --delete-delay \
   --exclude '.git' --exclude 'data/tasks.json' --exclude '__pycache__' --exclude '.venv' \
   -e "$RSYNC_SSH" "$PROJECT/" "$REMOTE:$PROJECT/"
 
+log "对齐备机 git（rsync 后避免 git pull 报 local changes）..."
+$SSH "$REMOTE" "PROJECT='$PROJECT' BRANCH='master' bash -s" <<'GITALIGN'
+set -euo pipefail
+cd "$PROJECT"
+git rev-parse --git-dir >/dev/null 2>&1 || exit 0
+if git fetch origin "$BRANCH" 2>/dev/null && git rev-parse "origin/${BRANCH}" >/dev/null 2>&1; then
+  git reset --hard "origin/${BRANCH}"
+else
+  git add -A
+  git reset --quiet HEAD
+fi
+GITALIGN
+
 log "修正备机 .env 差异项..."
 $SSH "$REMOTE" "PROJECT='$PROJECT' STANDBY_ROLE='$STANDBY_ROLE' PRIMARY_HEALTH='$PRIMARY_HEALTH' bash -s" <<'PATCH'
 set -euo pipefail
