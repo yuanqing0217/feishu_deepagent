@@ -70,20 +70,55 @@ RSYNC_SSH="sshpass -e ssh -o StrictHostKeyChecking=accept-new -p ${STANDBY_PORT}
 cd "$PROJECT"
 log "项目: $PROJECT → $REMOTE"
 
-IMG="$(docker compose images -q 2>/dev/null | head -1 || true)"
+resolve_image_ref() {
+  local ref id
+  ref="$(docker compose images agent --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -v ':<none>' | grep -v '^:$' | head -1 || true)"
+  if [ -n "$ref" ] && docker image inspect "$ref" >/dev/null 2>&1; then
+    echo "$ref"
+    return 0
+  fi
+  ref="$(docker inspect shuangxi-agent --format '{{.Config.Image}}' 2>/dev/null || true)"
+  if [ -n "$ref" ] && docker image inspect "$ref" >/dev/null 2>&1; then
+    echo "$ref"
+    return 0
+  fi
+  ref="$(docker compose config --images 2>/dev/null | head -1 || true)"
+  if [ -n "$ref" ] && docker image inspect "$ref" >/dev/null 2>&1; then
+    echo "$ref"
+    return 0
+  fi
+  id="$(docker compose images -q agent 2>/dev/null | head -1 || true)"
+  if [ -z "$id" ]; then
+    id="$(docker compose images -q 2>/dev/null | head -1 || true)"
+  fi
+  if [ -n "$id" ]; then
+    id="${id#sha256:}"
+    if docker image inspect "$id" >/dev/null 2>&1; then
+      echo "$id"
+      return 0
+    fi
+    if docker image inspect "sha256:$id" >/dev/null 2>&1; then
+      echo "sha256:$id"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+IMG="$(resolve_image_ref || true)"
 if [ -z "$IMG" ]; then
-  IMG="$(docker images --format '{{.ID}}' | head -1 || true)"
-fi
-if [ -z "$IMG" ]; then
-  log "ERROR: 找不到镜像，请先 docker compose build"
+  log "ERROR: 找不到可导出的镜像，请先 docker compose build"
   exit 1
 fi
-log "镜像 ID: $IMG"
+IMG_ID="$(docker image inspect "$IMG" --format '{{.Id}}' 2>/dev/null || echo "$IMG")"
+log "镜像: $IMG ($IMG_ID)"
 
-if $SSH "$REMOTE" "docker image inspect '$IMG' >/dev/null 2>&1"; then
+if $SSH "$REMOTE" "docker image inspect '$IMG_ID' >/dev/null 2>&1 || docker image inspect '$IMG' >/dev/null 2>&1"; then
   log "IMAGE_SKIP（备机已有同镜像）"
 else
-  TMP="/tmp/shuangxi-sync-${IMG}.tar.gz"
+  SAFE_ID="${IMG_ID#sha256:}"
+  SAFE_ID="${SAFE_ID:0:12}"
+  TMP="/tmp/shuangxi-sync-${SAFE_ID}.tar.gz"
   log "导出并传输镜像..."
   docker save "$IMG" | gzip > "$TMP"
   $SCP "$TMP" "$REMOTE:/tmp/shuangxi-sync.tar.gz"
