@@ -3,6 +3,7 @@ services:
     build: .
     container_name: shuangxi-agent
     restart: always
+    # 主服务器部署请用: bash scripts/update.sh  （build + 同步备机 + up）
     env_file:
       - .env
     environment:

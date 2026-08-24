@@ -254,9 +254,9 @@ def resolve_for_request(
 
 
 def wrap_host_deploy_with_sync(command: str) -> str:
-    """在宿主机 nohup 执行 build/up，结束后同步备机，避免容器重建杀掉同步任务。"""
+    """在宿主机 nohup 执行 build/up，结束后仅同步备机（不再重复 build/up）。"""
     project = project_path()
-    sync_sh = f"{project}/scripts/sync_to_standby.sh"
+    sync_sh = f"{project}/scripts/sync_to_standby_host.sh"
     inner = f"cd {shlex.quote(project)} && {command} && bash {shlex.quote(sync_sh)}"
     log = f"{project}/data/sync.log"
     return f"nohup bash -c {shlex.quote(inner)} >> {shlex.quote(log)} 2>&1 &"
