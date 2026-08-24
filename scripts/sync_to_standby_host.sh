@@ -66,6 +66,17 @@ export SSHPASS
 SSH="sshpass -e ssh -o StrictHostKeyChecking=accept-new -p ${STANDBY_PORT}"
 SCP="sshpass -e scp -o StrictHostKeyChecking=accept-new -P ${STANDBY_PORT}"
 RSYNC_SSH="sshpass -e ssh -o StrictHostKeyChecking=accept-new -p ${STANDBY_PORT}"
+REMOTE_PATH='export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"'
+
+REMOTE_DOCKER="$($SSH "$REMOTE" "${REMOTE_PATH}; command -v docker" 2>/dev/null || true)"
+if [ -z "$REMOTE_DOCKER" ]; then
+  log "ERROR: 备机 ${STANDBY_HOST} 未安装 Docker，或 SSH 非交互环境下找不到 docker 命令"
+  log "备机必须先装 Docker，故障转移和 load 镜像都依赖它。在备机执行："
+  log "  bash scripts/install_standby_docker.sh"
+  log "装好后在主服务器再跑: bash scripts/update.sh"
+  exit 1
+fi
+log "备机 Docker: $REMOTE_DOCKER"
 
 cd "$PROJECT"
 log "项目: $PROJECT → $REMOTE"
@@ -113,7 +124,7 @@ fi
 IMG_ID="$(docker image inspect "$IMG" --format '{{.Id}}' 2>/dev/null || echo "$IMG")"
 log "镜像: $IMG ($IMG_ID)"
 
-if $SSH "$REMOTE" "docker image inspect '$IMG_ID' >/dev/null 2>&1 || docker image inspect '$IMG' >/dev/null 2>&1"; then
+if $SSH "$REMOTE" "${REMOTE_PATH}; ${REMOTE_DOCKER} image inspect '$IMG_ID' >/dev/null 2>&1 || ${REMOTE_DOCKER} image inspect '$IMG' >/dev/null 2>&1"; then
   log "IMAGE_SKIP（备机已有同镜像）"
 else
   SAFE_ID="${IMG_ID#sha256:}"
@@ -122,7 +133,7 @@ else
   log "导出并传输镜像..."
   docker save "$IMG" | gzip > "$TMP"
   $SCP "$TMP" "$REMOTE:/tmp/shuangxi-sync.tar.gz"
-  $SSH "$REMOTE" 'gzip -dc /tmp/shuangxi-sync.tar.gz | docker load && rm -f /tmp/shuangxi-sync.tar.gz'
+  $SSH "$REMOTE" "${REMOTE_PATH}; gzip -dc /tmp/shuangxi-sync.tar.gz | ${REMOTE_DOCKER} load && rm -f /tmp/shuangxi-sync.tar.gz"
   rm -f "$TMP"
   log "IMAGE_SYNCED"
 fi

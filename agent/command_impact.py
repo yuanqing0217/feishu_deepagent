@@ -33,6 +33,13 @@ def classify_command(command: str, server_id: str | None = None) -> dict[str, An
     command = (command or "").strip()
     if not command:
         return {"level": "none", "reason": "空命令", "source": "rules"}
+    if server_id and _is_remote_provision(command, server_id):
+        return {
+            "level": "none",
+            "reason": "在远端服务器安装依赖，不影响本机正在跑的双席",
+            "source": "rules",
+            "confident": True,
+        }
     ruled = classify_by_rules(command)
     if ruled and ruled["level"] == "fatal":
         return ruled
@@ -48,6 +55,18 @@ def classify_command(command: str, server_id: str | None = None) -> dict[str, An
     if ruled:
         return ruled
     visible = _strip_heredocs(command)
+    if server_id:
+        try:
+            from agent.servers import is_self_host
+
+            if not is_self_host(server_id):
+                if _is_remote_provision(command, server_id):
+                    return {"level": "none", "reason": "远端安装依赖", "source": "fallback"}
+                # 远端操作，不确定时放行到确认流程，不要直接 fatal
+                if re.search(r"\b(docker|systemctl|compose)\b", visible, re.I):
+                    return {"level": "none", "reason": "远端运维，需确认后执行", "source": "fallback"}
+        except Exception:
+            pass
     if re.search(r"\b(docker|systemctl|reboot|shutdown|halt|poweroff|compose)\b", visible, re.I):
         return {"level": "fatal", "reason": "无法判断影响，已拦截", "source": "fallback"}
     return {"level": "none", "reason": "未识别为会影响双席服务", "source": "fallback"}
@@ -63,6 +82,24 @@ def needs_detach(command: str, server_id: str | None = None) -> bool:
         return is_self_host(server_id)
     except Exception:
         return True
+
+
+def _is_remote_provision(command: str, server_id: str) -> bool:
+    try:
+        from agent.servers import is_self_host
+
+        if is_self_host(server_id):
+            return False
+    except Exception:
+        return False
+    visible = _strip_heredocs(command)
+    if re.search(r"\bapt(-get)?\s+install\b", visible, re.I):
+        return True
+    if re.search(r"\bsystemctl\s+(enable|start)\b", visible, re.I):
+        return True
+    if re.search(r"\bbash\s+[^\n]*install_standby_docker\.sh\b", visible, re.I):
+        return True
+    return False
 
 
 def classify_by_rules(command: str) -> dict[str, Any] | None:
