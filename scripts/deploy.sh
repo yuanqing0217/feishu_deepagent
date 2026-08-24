@@ -3,6 +3,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 mkdir -p "${ROOT}/data"
+LOCK="${ROOT}/data/deploy.lock"
+touch "$LOCK"
+trap 'rm -f "$LOCK"' EXIT
 
 echo "[1/3] docker compose build ..."
 docker compose build
