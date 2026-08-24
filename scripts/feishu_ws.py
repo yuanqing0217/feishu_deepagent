@@ -34,7 +34,7 @@ from agent.inbox import (
 )
 from agent.memory import MAX_IMAGE_BYTES, MAX_IMAGES, chat_memory, is_resend_command, sniff_mime
 from agent.runtime import DeepAgent
-from agent.servers import health_port, list_server_ids, local_id
+from agent.servers import bot_server_id, health_port, list_server_ids
 from agent.ssh import ssh_configured
 from agent.tools import FeishuTools
 
@@ -654,13 +654,13 @@ def main() -> None:
     print("SSH ready" if ssh_configured() else "SSH not configured")
     names = ", ".join(skill.name for skill in agent.skills) or "(none)"
     print(f"Skills loaded: {names}")
-    role = local_id()
-    print(f"Server role: {role} ({', '.join(list_server_ids()) or 'single'})")
+    bot = bot_server_id()
+    print(f"Bot server: {bot or '(未配置 bot_server)'} | SSH targets: {', '.join(list_server_ids()) or 'none'}")
 
     def health_status() -> dict:
         return {
             "ok": _ws_alive and agent is not None and agent.ready,
-            "role": role,
+            "bot_server": bot or "",
             "ws_alive": _ws_alive,
             "llm_ready": bool(agent and agent.ready),
         }

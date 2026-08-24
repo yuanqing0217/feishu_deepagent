@@ -28,9 +28,6 @@ def load_config() -> dict[str, Any]:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict) and raw.get("servers"):
                     _config = raw
-                    role = os.getenv("SERVER_ROLE", "").strip()
-                    if role:
-                        _config["local"] = role
                     return _config
             except (OSError, json.JSONDecodeError) as exc:
                 print(f"servers.json invalid: {exc}")
@@ -53,13 +50,29 @@ def any_configured() -> bool:
     return False
 
 
-def local_id() -> str:
-    return str(load_config().get("local") or load_config().get("default") or "primary")
-
-
 def default_id() -> str:
-    """未指明主备时默认操作本机（备机运行时不会误连已挂的主机）。"""
-    return local_id()
+    return str(load_config().get("default") or list_server_ids()[0] if list_server_ids() else "primary")
+
+
+def bot_server_id() -> str | None:
+    """飞书 bot 容器所在服务器 id（仅用于判断是否会影响当前会话），与控制目标无关。"""
+    cfg = load_config()
+    sid = str(cfg.get("bot_server") or os.getenv("BOT_SERVER", "")).strip()
+    return sid or None
+
+
+def sync_source_id() -> str:
+    cfg = load_config()
+    return str(cfg.get("sync_source") or cfg.get("deploy_source") or default_id())
+
+
+def sync_target_ids() -> list[str]:
+    cfg = load_config()
+    explicit = cfg.get("sync_targets")
+    if isinstance(explicit, list) and explicit:
+        return [str(x) for x in explicit if get_server(str(x))]
+    src = sync_source_id()
+    return [sid for sid in list_server_ids() if sid != src]
 
 
 def project_path() -> str:
@@ -125,6 +138,10 @@ def ssh_target(server_id: str) -> str:
 
 
 def primary_health_url() -> str:
+    cfg = load_config()
+    url = str(cfg.get("primary_health_url") or "").strip()
+    if url:
+        return url
     item = get_server("primary") or {}
     return str(item.get("health_url") or "").strip()
 
@@ -133,12 +150,17 @@ def standby_role_env() -> str:
     return str(os.getenv("STANDBY_SERVER_ROLE", "standby")).strip() or "standby"
 
 
-def is_self_host(server_id: str | None = None) -> bool:
-    sid = server_id or local_id()
-    if sid != local_id():
+def is_bot_host(server_id: str | None = None) -> bool:
+    """目标是否为运行飞书 bot 的那台机（重建该机会断当前会话）。"""
+    bot = bot_server_id()
+    if not bot or not server_id:
         return False
-    item = get_server(sid) or {}
-    return bool(item.get("self_host", True))
+    return server_id == bot
+
+
+def is_self_host(server_id: str | None = None) -> bool:
+    """兼容旧名，等同 is_bot_host。"""
+    return is_bot_host(server_id)
 
 
 def run_ssh(
@@ -151,8 +173,7 @@ def run_ssh(
     sid = server_id or default_id()
     if not get_server(sid):
         return {"ok": False, "error": f"未知服务器：{sid}"}
-    on_complete = None
-    if detach and is_compose_build(command) and is_self_host(sid):
+    if detach and is_compose_build(command) and is_bot_host(sid):
         command = wrap_host_deploy_with_sync(command)
         detach = False
     result = _run_ssh_impl(
@@ -160,7 +181,7 @@ def run_ssh(
         conn=_connection(sid),
         on_long=on_long,
         detach=detach,
-        on_complete=on_complete,
+        on_complete=None,
         timeout=timeout,
     )
     result["server_id"] = sid
@@ -170,13 +191,15 @@ def run_ssh(
 
 def server_status() -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    bot = bot_server_id()
     for sid in list_server_ids():
         item = get_server(sid) or {}
         label = str(item.get("label") or sid)
         row: dict[str, Any] = {
             "id": sid,
             "label": label,
-            "is_local": sid == local_id(),
+            "ssh_target": ssh_target(sid),
+            "runs_feishu_bot": sid == bot if bot else False,
             "aliases": item.get("aliases") or [],
         }
         ping = run_ssh("echo ok", server_id=sid)
@@ -247,14 +270,13 @@ def resolve_for_request(
         missing = [sid for sid, row in probes.items() if row.get("ok")]
         if missing:
             return missing[:1], {"mode": "probe_fallback", "path": path, "probes": probes}
-        return [], {"error": f"两台服务器都访问失败或都不存在：{path}", "probes": probes}
+        return [], {"error": f"各服务器都访问失败或都不存在：{path}", "probes": probes}
 
     meta["mode"] = "default"
     return [default_id()], meta
 
 
 def wrap_host_deploy_with_sync(command: str) -> str:
-    """在宿主机 nohup 执行 build/up，结束后仅同步备机（不再重复 build/up）。"""
     project = project_path()
     sync_sh = f"{project}/scripts/sync_to_standby_host.sh"
     inner = f"cd {shlex.quote(project)} && {command} && bash {shlex.quote(sync_sh)}"
@@ -296,15 +318,17 @@ def _resolve_password(item: dict[str, Any]) -> str:
 
 
 def _connection(server_id: str) -> dict[str, Any]:
+    """统一公网 SSH：与 bot 运行在哪台机器无关。"""
     item = get_server(server_id) or {}
-    is_local = server_id == local_id()
-    host = str(item.get("local_host") or "host.docker.internal") if is_local else str(item.get("host") or "")
+    host = str(item.get("host") or "").strip()
     port = str(item.get("port") or "22")
     user = str(item.get("user") or "root")
     key_path = str(item.get("key_path") or "").strip()
     password = _resolve_password(item)
-    if not host or not user:
-        raise ValueError(f"服务器 {server_id} 缺少 host/user")
+    if not host or "公网IP" in host:
+        raise ValueError(f"服务器 {server_id} 缺少有效 host（填公网 IP 或可达地址）")
+    if not user:
+        raise ValueError(f"服务器 {server_id} 缺少 user")
     if not key_path and not password:
         raise ValueError(f"服务器 {server_id} 缺少密钥或密码")
     return {
@@ -318,6 +342,9 @@ def _connection(server_id: str) -> dict[str, Any]:
 
 
 def _credentials_ok(item: dict[str, Any]) -> bool:
+    host = str(item.get("host") or "").strip()
+    if not host or "公网IP" in host:
+        return False
     key_path = str(item.get("key_path") or "").strip()
     if key_path and Path(key_path).is_file():
         return True
@@ -338,24 +365,23 @@ def _legacy_config() -> dict[str, Any]:
     host = os.getenv("SSH_HOST", "").strip()
     user = os.getenv("SSH_USER", "").strip()
     if not host or not user:
-        return {"local": "primary", "default": "primary", "servers": {}}
-    role = os.getenv("SERVER_ROLE", "primary").strip() or "primary"
-    sid = "primary" if role == "primary" else "standby"
+        return {"default": "primary", "servers": {}}
+    port = os.getenv("SSH_PORT", "22").strip()
+    sid = "server1"
     return {
-        "local": sid,
         "default": sid,
+        "bot_server": os.getenv("BOT_SERVER", "").strip() or sid,
+        "sync_source": sid,
         "project_path": os.getenv("PROJECT_PATH", "/root/feishu_deepagent"),
         "servers": {
             sid: {
-                "label": "本机",
-                "local_host": host,
+                "label": "服务器",
                 "host": host,
-                "port": os.getenv("SSH_PORT", "22"),
+                "port": port,
                 "user": user,
                 "key_path": os.getenv("SSH_KEY_PATH", ""),
                 "password": os.getenv("SSH_PASSWORD", ""),
                 "aliases": ["本机"],
-                "self_host": True,
             }
         },
     }

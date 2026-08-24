@@ -57,12 +57,11 @@ def classify_command(command: str, server_id: str | None = None) -> dict[str, An
     visible = _strip_heredocs(command)
     if server_id:
         try:
-            from agent.servers import is_self_host
+            from agent.servers import is_bot_host
 
-            if not is_self_host(server_id):
+            if not is_bot_host(server_id):
                 if _is_remote_provision(command, server_id):
                     return {"level": "none", "reason": "远端安装依赖", "source": "fallback"}
-                # 远端操作，不确定时放行到确认流程，不要直接 fatal
                 if re.search(r"\b(docker|systemctl|compose)\b", visible, re.I):
                     return {"level": "none", "reason": "远端运维，需确认后执行", "source": "fallback"}
         except Exception:
@@ -77,18 +76,18 @@ def needs_detach(command: str, server_id: str | None = None) -> bool:
     if str(impact.get("level") or "") != "restart":
         return False
     try:
-        from agent.servers import is_self_host
+        from agent.servers import is_bot_host
 
-        return is_self_host(server_id)
+        return is_bot_host(server_id)
     except Exception:
         return True
 
 
 def _is_remote_provision(command: str, server_id: str) -> bool:
     try:
-        from agent.servers import is_self_host
+        from agent.servers import is_bot_host
 
-        if is_self_host(server_id):
+        if is_bot_host(server_id):
             return False
     except Exception:
         return False

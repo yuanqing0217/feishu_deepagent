@@ -20,11 +20,11 @@ from agent.standby_sync import should_sync_after, sync_standby
 NAME = "server-ops"
 
 SYSTEM = """已加载 Skill「服务器运维」。
-主备两台服务器均可管控；未指明时由工具自动比对（路径探测、别名）再选机。
-- server_shell：在指定或自动选择的服务器上执行 shell。command 不要再包一层 ssh。
-- list_servers：查看两台服务器 SSH / 双席容器 / 健康检查状态。
-- probe_servers：比对两台服务器上某路径是否存在（用于「看下 test 文件夹」类需求）。
-低风险命令立即执行；高风险等用户「确认」。会重建本机双席的命令在本机后台执行。
+所有服务器均通过公网 SSH 控制；bot 运行在哪台与操作哪台无关。server 填配置里的 id/别名，或 auto 自动选机。
+- server_shell：在指定服务器上执行 shell（不要包 ssh）。
+- list_servers：各服务器 SSH 可达性与容器状态。
+- probe_servers：比对多台服务器上某路径是否存在。
+低风险立即执行；高风险等「确认」。会重建 bot 所在机容器时在后台执行。
 识图、解二维码不要走 server_shell。面向用户只写结论，不要贴长终端输出。
 """
 

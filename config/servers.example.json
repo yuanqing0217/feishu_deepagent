@@ -1,32 +1,31 @@
 {
-  "local": "primary",
   "default": "primary",
+  "bot_server": "standby",
+  "sync_source": "primary",
+  "sync_targets": ["standby"],
   "project_path": "/root/feishu_deepagent",
   "health_port": 27979,
+  "primary_health_url": "http://主服务器公网IP:27979/health",
   "servers": {
     "primary": {
       "label": "主服务器",
-      "local_host": "host.docker.internal",
       "host": "主服务器公网IP",
       "port": 22,
       "user": "root",
       "key_path": "",
       "password": "你的root密码",
       "aliases": ["主", "主机", "primary", "main"],
-      "health_url": "http://主服务器公网IP:27979/health",
-      "self_host": true
+      "health_url": "http://主服务器公网IP:27979/health"
     },
     "standby": {
       "label": "备用服务器",
-      "local_host": "host.docker.internal",
       "host": "备用服务器公网IP",
       "port": 22,
       "user": "root",
       "key_path": "",
       "password": "你的root密码",
       "aliases": ["备", "备用", "standby", "backup"],
-      "health_url": "http://备用服务器公网IP:27979/health",
-      "self_host": true
+      "health_url": "http://备用服务器公网IP:27979/health"
     }
   }
 }

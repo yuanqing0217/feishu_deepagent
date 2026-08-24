@@ -29,12 +29,19 @@ eval "$(python3 - "$ROOT" <<'PY'
 import json, os, shlex, sys
 root = sys.argv[1]
 cfg = json.loads(open(f"{root}/data/servers.json", encoding="utf-8").read())
-standby = cfg.get("servers", {}).get("standby") or {}
-primary = cfg.get("servers", {}).get("primary") or {}
+servers = cfg.get("servers") or {}
+src = cfg.get("sync_source") or cfg.get("deploy_source") or cfg.get("default") or "primary"
+targets = cfg.get("sync_targets") or [k for k in servers if k != src]
+if not targets:
+    raise SystemExit("echo ERROR_NO_SYNC_TARGETS; exit 1")
+# 当前脚本在 sync_source 宿主机上执行，先同步第一个目标（可扩展为多目标）
+tid = str(targets[0])
+standby = servers.get(tid) or {}
+primary = servers.get("primary") or servers.get(src) or {}
 project = cfg.get("project_path") or "/root/feishu_deepagent"
 host = (standby.get("host") or "").strip()
 if not host or "公网IP" in host:
-    raise SystemExit(f"echo ERROR_STANDBY_HOST; exit 1  # invalid host: {host!r}")
+    raise SystemExit(f"echo ERROR_TARGET_HOST; exit 1  # {tid} host={host!r}")
 port = str(standby.get("port") or 22)
 user = (standby.get("user") or "root").strip()
 pwd = (standby.get("password") or "").strip()
@@ -42,10 +49,11 @@ if pwd in ("", "你的root密码"):
     pwd = os.environ.get("SSH_PASSWORD", "").strip()
 if not pwd:
     raise SystemExit("echo ERROR_NO_PASSWORD; exit 1")
-health = (primary.get("health_url") or "").strip()
+health = (primary.get("health_url") or cfg.get("primary_health_url") or "").strip()
 remote = f"{user}@{host}"
 for k, v in [
     ("PROJECT", project),
+    ("SYNC_TARGET", tid),
     ("STANDBY_HOST", host),
     ("STANDBY_PORT", port),
     ("STANDBY_USER", user),
