@@ -17,7 +17,7 @@ from agent.standby_sync import sync_standby
 
 def main() -> int:
     load_env()
-    result = sync_standby()
+    result = sync_standby(detach=False)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if result.get("stdout"):
         print(result["stdout"].strip())

@@ -46,5 +46,9 @@ if [ "$count" -lt "$FAIL_THRESHOLD" ]; then
 fi
 
 echo "primary down, starting standby agent"
-docker compose up -d
+cd "$ROOT"
+if ! docker compose images -q 2>/dev/null | grep -q .; then
+  echo "WARN: no local image; compose may try to build on standby"
+fi
+docker compose up -d --no-build 2>/dev/null || docker compose up -d
 rm -f "$FAIL_FILE"

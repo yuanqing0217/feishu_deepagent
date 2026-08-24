@@ -58,7 +58,8 @@ def local_id() -> str:
 
 
 def default_id() -> str:
-    return str(load_config().get("default") or local_id())
+    """未指明主备时默认操作本机（备机运行时不会误连已挂的主机）。"""
+    return local_id()
 
 
 def project_path() -> str:
@@ -145,6 +146,7 @@ def run_ssh(
     server_id: str | None = None,
     on_long: Any = None,
     detach: bool = False,
+    timeout: int | None = None,
 ) -> dict[str, Any]:
     sid = server_id or default_id()
     if not get_server(sid):
@@ -159,6 +161,7 @@ def run_ssh(
         on_long=on_long,
         detach=detach,
         on_complete=on_complete,
+        timeout=timeout,
     )
     result["server_id"] = sid
     result["server_label"] = (get_server(sid) or {}).get("label") or sid

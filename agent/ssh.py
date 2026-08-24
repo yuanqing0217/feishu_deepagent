@@ -16,6 +16,7 @@ def run_ssh(
     on_long: Callable[[str], None] | None = None,
     detach: bool = False,
     on_complete: Callable[[], None] | None = None,
+    timeout: int | None = None,
 ) -> dict[str, Any]:
     if conn is None:
         conn = _legacy_conn()
@@ -36,7 +37,7 @@ def run_ssh(
             ssh_cmd,
             capture_output=True,
             text=True,
-            timeout=DEFAULT_TIMEOUT,
+            timeout=timeout if timeout is not None else DEFAULT_TIMEOUT,
             env=env,
         )
         return {

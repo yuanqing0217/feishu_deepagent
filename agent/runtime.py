@@ -356,38 +356,7 @@ class DeepAgent:
             on_long=on_long,
             detach=needs_detach(first_command, sid or None),
         )
-        now = format_now()
-        extra = skill_system(self.skills)
-        user_content = (
-            f"用户目标：{goal or first_command}\n"
-            f"用户已回复确认。第一条命令已经执行，结果如下，请根据输出继续调用 server_shell，"
-            f"直到任务完成。不要再要求确认。\n"
-            f"{json.dumps(first, ensure_ascii=False)}"
-        )
-        messages: list[dict[str, Any]] = [
-            {
-                "role": "system",
-                "content": (
-                    f"{SYSTEM}\n{extra}\n当前北京时间：{now['display']}（{now['iso']}）。\n"
-                    "server_shell 现在会立即执行。最后给用户的回复要短，只写结论。"
-                    "若用户目标是识图或解二维码，不要继续 apt-get / 安装 zbar，直接说明应使用 decode_qr。"
-                ).strip(),
-            },
-            {"role": "user", "content": user_content},
-        ]
-
-        def dispatch_with_log(name: str, args: dict[str, Any]) -> dict[str, Any]:
-            return self._dispatch(
-                goal, user_open_id, chat_id, execute=True, on_long=on_long
-            ).get(name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"})(**args)
-
-        return self._loop(
-            messages,
-            None,
-            timeout=180.0,
-            rounds=10,
-            invoke=dispatch_with_log,
-        )
+        return _format_ssh_ops_reply(first, first_command, goal, sid)
 
     def _dispatch(
         self,
@@ -601,6 +570,41 @@ class DeepAgent:
                 f"方舟接口 {resp.status_code}，模型 {model}。{detail or resp.reason_phrase}"
             )
         return resp.json()
+
+
+def _format_ssh_ops_reply(
+    result: dict[str, Any],
+    command: str,
+    goal: str,
+    server_id: str = "",
+) -> str:
+    from agent.servers import ssh_target
+
+    sid = server_id or str(result.get("server_id") or "")
+    try:
+        target = ssh_target(sid) if sid else "服务器"
+    except Exception:
+        target = str(result.get("server_label") or "服务器")
+    label = str(result.get("server_label") or sid or "服务器")
+
+    if result.get("detached"):
+        return f"已在 **{label}**（{target}）后台执行：\n`{command}`\n完成后再通知你。"
+
+    if not result.get("ok"):
+        err = str(result.get("error") or result.get("stderr") or "未知错误").strip()
+        return f"**{label}** 执行失败：\n`{command}`\n\n{err[:1500]}"
+
+    out = (result.get("stdout") or "").strip()
+    if not out and result.get("stderr"):
+        out = str(result.get("stderr")).strip()
+    head = f"已在 **{label}** 执行：\n`{command}`"
+    if goal and goal != command:
+        head = f"{head}\n目标：{goal}"
+    if not out:
+        return f"{head}\n\n成功（无输出）。"
+    if len(out) > 3500:
+        out = out[:3500] + "\n…（输出已截断）"
+    return f"{head}\n\n```\n{out}\n```"
 
 
 def _wants_qr(text: str) -> bool:

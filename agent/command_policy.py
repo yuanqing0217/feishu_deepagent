@@ -44,6 +44,7 @@ SAFE_COMMANDS = {
     "printenv",
     "locale",
     "ps",
+    "curl",
     "ss",
     "ip",
 }
