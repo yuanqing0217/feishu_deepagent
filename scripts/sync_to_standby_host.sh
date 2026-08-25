@@ -149,7 +149,7 @@ fi
 log "同步项目文件..."
 $SSH "$REMOTE" "mkdir -p '$PROJECT'"
 rsync -az --delete-delay \
-  --exclude '.git' --exclude 'data/tasks.json' --exclude '__pycache__' --exclude '.venv' \
+  --exclude '.git' --exclude '.env' --exclude 'data/tasks.json' --exclude '__pycache__' --exclude '.venv' \
   -e "$RSYNC_SSH" "$PROJECT/" "$REMOTE:$PROJECT/"
 
 log "对齐备机 git（rsync 后避免 git pull 报 local changes）..."
@@ -181,6 +181,10 @@ if [ -f .env ]; then
     else
       echo "PRIMARY_HEALTH_URL=${PRIMARY_HEALTH}" >> .env
     fi
+  fi
+  # 备机只跑 watchdog，不跑主机 coordinator
+  if grep -q '^PRIMARY_COORDINATOR=' .env; then
+    sed -i 's/^PRIMARY_COORDINATOR=.*/PRIMARY_COORDINATOR=0/' .env
   fi
 fi
 PATCH
