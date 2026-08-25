@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# 在主服务器（sync_source）宿主机 cron 定时执行，例如 */1 * * * *
-# 监测本机飞书 agent 状态变化，主动通知备机启停，避免双活冲突。
-# 备机 watchdog 仍保留：主机宕机无法发指令时由备机自行探测拉起。
+# 主机监测本机飞书 agent，主动通知备机启停。
+# 稳态也会补偿：已是 down 仍会定期尝试拉起备机（避免只认边沿导致不动作）。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -11,7 +10,7 @@ DOWN_FILE="$STATE_DIR/coordinator_down_count"
 LOG="$STATE_DIR/coordinator.log"
 LOCK_FILE="$STATE_DIR/deploy.lock"
 
-log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
+log() { echo "[$(date '+%F %T')] $*"; }
 
 if [ -f "$ROOT/.env" ]; then
   set -a
@@ -39,6 +38,31 @@ primary_feishu_up() {
   curl -fsS --max-time 8 "http://127.0.0.1:${port}/health" 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'
 }
 
+notify_standby_start() {
+  log "primary feishu DOWN → remote standby START"
+  if bash "$ROOT/scripts/remote_standby.sh" bash scripts/agent_ctl.sh start; then
+    echo "down" > "$STATE_FILE"
+    rm -f "$DOWN_FILE"
+    log "standby start OK"
+    return 0
+  fi
+  log "standby start FAILED (watchdog may take over)"
+  return 1
+}
+
+notify_standby_stop() {
+  log "primary feishu UP → remote standby STOP"
+  if bash "$ROOT/scripts/remote_standby.sh" bash scripts/agent_ctl.sh stop; then
+    echo "up" > "$STATE_FILE"
+    rm -f "$DOWN_FILE"
+    log "standby stop OK"
+    return 0
+  fi
+  log "standby stop FAILED (standby watchdog may stop later)"
+  echo "up" > "$STATE_FILE"
+  return 1
+}
+
 DOWN_CONFIRM="${COORDINATOR_DOWN_CONFIRM:-2}"
 
 if primary_feishu_up; then
@@ -48,53 +72,33 @@ else
   current="down"
 fi
 
-if [ ! -f "$STATE_FILE" ]; then
-  echo "$current" > "$STATE_FILE"
-  log "bootstrap state=$current (no remote action)"
-  exit 0
+last="unknown"
+if [ -f "$STATE_FILE" ]; then
+  last="$(tr -d '[:space:]' < "$STATE_FILE")"
 fi
 
-last="$(tr -d '[:space:]' < "$STATE_FILE")"
-
-if [ "$current" = "$last" ]; then
-  exit 0
-fi
-
-# 状态边沿：down → 需连续确认若干次再通知备机启动（避免 deploy 短暂重启误触发）
-if [ "$current" = "down" ] && [ "$last" = "up" ]; then
-  count=1
-  if [ -f "$DOWN_FILE" ]; then
-    count="$(cat "$DOWN_FILE" 2>/dev/null || echo 1)"
-    count=$((count + 1))
-  fi
-  echo "$count" > "$DOWN_FILE"
-  if [ "$count" -lt "$DOWN_CONFIRM" ]; then
-    log "primary down ($count/$DOWN_CONFIRM), waiting confirm"
-    exit 0
-  fi
-  log "primary feishu DOWN → remote standby START"
-  if bash "$ROOT/scripts/remote_standby.sh" bash scripts/agent_ctl.sh start; then
-    echo "down" > "$STATE_FILE"
-    rm -f "$DOWN_FILE"
-    log "standby start OK"
+# --- 本机 up：通知备机停（边沿或首次）---
+if [ "$current" = "up" ]; then
+  if [ "$last" != "up" ]; then
+    notify_standby_stop || true
   else
-    log "standby start FAILED (watchdog may take over)"
-  fi
-  exit 0
-fi
-
-# 状态边沿：up → 立即通知备机停止，再记录本机已恢复
-if [ "$current" = "up" ] && [ "$last" = "down" ]; then
-  log "primary feishu UP → remote standby STOP"
-  if bash "$ROOT/scripts/remote_standby.sh" bash scripts/agent_ctl.sh stop; then
-    echo "up" > "$STATE_FILE"
-    rm -f "$DOWN_FILE"
-    log "standby stop OK"
-  else
-    log "standby stop FAILED (standby watchdog may stop later)"
     echo "up" > "$STATE_FILE"
   fi
   exit 0
 fi
 
-echo "$current" > "$STATE_FILE"
+# --- 本机 down：累计确认后拉起备机；已是 down 也定期重试 ---
+count=0
+if [ -f "$DOWN_FILE" ]; then
+  count="$(cat "$DOWN_FILE" 2>/dev/null || echo 0)"
+fi
+count=$((count + 1))
+echo "$count" > "$DOWN_FILE"
+
+if [ "$count" -lt "$DOWN_CONFIRM" ]; then
+  log "primary down ($count/$DOWN_CONFIRM), waiting confirm (last=$last)"
+  exit 0
+fi
+
+# 已确认 down：无论 last 是 up/down/unknown，都尝试确保备机启动
+notify_standby_start || true

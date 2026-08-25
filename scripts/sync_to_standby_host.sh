@@ -165,7 +165,7 @@ else
 fi
 GITALIGN
 
-log "修正备机 .env 差异项..."
+log "修正备机 .env 差异项并检测修复 HA 配置..."
 $SSH "$REMOTE" "PROJECT='$PROJECT' STANDBY_ROLE='$STANDBY_ROLE' PRIMARY_HEALTH='$PRIMARY_HEALTH' bash -s" <<'PATCH'
 set -euo pipefail
 cd "$PROJECT"
@@ -182,12 +182,17 @@ if [ -f .env ]; then
       echo "PRIMARY_HEALTH_URL=${PRIMARY_HEALTH}" >> .env
     fi
   fi
-  # 备机只跑 watchdog，不跑主机 coordinator
-  if grep -q '^PRIMARY_COORDINATOR=' .env; then
-    sed -i 's/^PRIMARY_COORDINATOR=.*/PRIMARY_COORDINATOR=0/' .env
-  fi
 fi
+# 统一检测修复：备机 PRIMARY_COORDINATOR=0、health/阈值
+export PRIMARY_HEALTH_URL_OVERRIDE="${PRIMARY_HEALTH:-}"
+bash scripts/fix_ha_env.sh standby
 PATCH
+
+log "核对备机关键项..."
+$SSH "$REMOTE" "cd '$PROJECT' && grep -E '^(PRIMARY_COORDINATOR|PRIMARY_HEALTH_URL|FAIL_THRESHOLD|RECOVERY_THRESHOLD)=' .env || true"
+
+log "安装备机 HA 监测（秒级循环）..."
+$SSH "$REMOTE" "cd '$PROJECT' && WATCHDOG_INTERVAL_SEC='${WATCHDOG_INTERVAL_SEC:-30}' bash scripts/install_cron.sh standby"
 
 log "SYNC_OK"
 exit 0

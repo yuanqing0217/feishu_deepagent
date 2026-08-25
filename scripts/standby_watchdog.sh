@@ -24,6 +24,13 @@ LOG="$STATE_DIR/watchdog.log"
 
 log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
 
+# 被 ha_loop 重定向时，避免 tee 重复写同一文件
+if [ -t 1 ]; then
+  :
+else
+  log() { echo "[$(date '+%F %T')] $*"; }
+fi
+
 primary_healthy() {
   curl -fsS --max-time 8 "$PRIMARY_HEALTH_URL" 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'
 }
