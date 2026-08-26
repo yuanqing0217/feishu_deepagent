@@ -37,6 +37,7 @@ from agent.runtime import DeepAgent
 from agent.servers import bot_server_id, health_port, list_server_ids
 from agent.ssh import ssh_configured
 from agent.tools import FeishuTools
+from agent import ws_leader
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 CARD_TEXT_LIMIT = 28000
@@ -659,15 +660,29 @@ def main() -> None:
 
     def health_status() -> dict:
         return {
-            "ok": _ws_alive and agent is not None and agent.ready,
+            # 主机接管期也报 ok，避免协调器误判 down 又把备机拉起来
+            "ok": (
+                (_ws_alive and agent is not None and agent.ready)
+                or (
+                    ws_leader.is_preferred_primary()
+                    and ws_leader.gate_state() in {"primary_acquiring", "primary_ready", "init"}
+                    and agent is not None
+                    and agent.ready
+                )
+            ),
             "bot_server": bot or "",
             "ws_alive": _ws_alive,
             "llm_ready": bool(agent and agent.ready),
+            **ws_leader.health_extras(),
         }
 
     hp = health_port()
     if start_health_server(hp, health_status):
         print(f"Health endpoint: :{hp}/health")
+
+    print("ws_leader: ensuring single Feishu WS before connect ...")
+    ws_leader.ensure_before_ws()
+    ws_leader.start_yield_watcher()
 
     handler = (
         lark.EventDispatcherHandler.builder("", "")
