@@ -154,12 +154,14 @@ class WinAgentHub:
                 return {"ok": False, "error": "job expired"}
             if error:
                 job.error = error
-            elif image:
+                job.event.set()
+                return {"ok": True, "job_id": job_id, "bytes": 0, "sent": False}
+            if image:
                 job.image = image
             else:
                 return {"ok": False, "error": "empty body"}
-            job.event.set()
 
+        # 先发图再唤醒 wait_job，避免 skill 误判「未发送」
         if image and self._send_image and job.chat_id:
             try:
                 sent = self._send_image(job.chat_id, job.message_id, image)
@@ -172,6 +174,8 @@ class WinAgentHub:
                 print(f"win_agent: send_image failed job={job_id}: {exc}")
         elif image:
             print(f"win_agent: result stored job={job_id} bytes={len(image)} (no sender)")
+
+        job.event.set()
         return {"ok": True, "job_id": job_id, "bytes": len(image or b""), "sent": job.sent}
 
     def _purge_locked(self) -> None:

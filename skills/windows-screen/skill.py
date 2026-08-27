@@ -75,23 +75,22 @@ def bind(ctx: dict[str, Any]) -> dict[str, Any]:
         result = hub.wait_job(job.job_id, timeout=float(timeout_sec or 45))
         if not result.get("ok"):
             return result
-        if result.get("sent"):
+        send_info = result.get("send") or {}
+        if result.get("sent") or send_info.get("ok") or send_info.get("image_key"):
             return {
                 "ok": True,
                 "sent": True,
                 "job_id": job.job_id,
                 "bytes": result.get("bytes"),
-                "hint": "截屏已发到飞书，给用户一句短说明即可。",
+                "hint": "截屏已发到飞书，给用户一句短说明即可，不要再说权限不足。",
             }
-        data = result.get("data")
-        if data:
-            return {
-                "ok": True,
-                "sent": False,
-                "job_id": job.job_id,
-                "bytes": len(data),
-                "error": "截屏已拿到但未能自动发到飞书，请检查上传图片权限。",
-            }
-        return result
+        err = send_info.get("error") or "截屏已拿到但未能发到飞书。"
+        return {
+            "ok": False,
+            "sent": False,
+            "job_id": job.job_id,
+            "bytes": result.get("bytes"),
+            "error": err,
+        }
 
     return {"windows_screenshot": windows_screenshot}

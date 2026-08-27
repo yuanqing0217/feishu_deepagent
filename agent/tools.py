@@ -90,8 +90,8 @@ class FeishuTools:
             )
             resp = self.client.im.v1.message.reply(reply)
             if resp.success():
-                return {"ok": True, "image_key": image_key}
-            print(f"reply image failed code={resp.code} msg={resp.msg}")
+                return {"ok": True, "image_key": image_key, "via": "reply"}
+            print(f"reply image failed code={resp.code} msg={resp.msg}, fallback to create")
         if not chat_id:
             return {"ok": False, "error": "缺少会话，图片已生成但没发出去。", "image_key": image_key}
         send = (
@@ -113,13 +113,13 @@ class FeishuTools:
                 "error": f"发送图片失败 {created.code}: {created.msg}",
                 "image_key": image_key,
             }
-        return {"ok": True, "image_key": image_key}
+        return {"ok": True, "image_key": image_key, "via": "create"}
 
     def upload_image(self, data: bytes) -> str:
         if not data:
             raise RuntimeError("upload image: empty body")
         buf = BytesIO(data)
-        buf.name = "image.jpg"
+        buf.name = "screenshot.png"
         req = (
             CreateImageRequest.builder()
             .request_body(
