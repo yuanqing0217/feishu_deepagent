@@ -397,7 +397,13 @@ class DeepAgent:
             ),
             "decode_qr": lambda **_kw: decode_images(chat_memory.images(chat_id)),
         }
-        ctx = {"chat_id": chat_id, "user_text": user_text, "execute": execute, "on_long": on_long}
+        ctx = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "user_text": user_text,
+            "execute": execute,
+            "on_long": on_long,
+        }
         for skill in self.skills:
             dispatch.update(skill.bind(ctx))
         return dispatch

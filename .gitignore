@@ -1,10 +1,50 @@
+# --- 密钥与本地配置（勿提交）---
 .env
+.env.local
+.env.*.local
+windows_agent/.env
+config/servers.json
+data/servers.json
+/ssh/
+
+# 可提交的示例配置
+!.env.example
+!.env.standby.example
+!windows_agent/.env.example
+!config/servers.example.json
+
+# --- 运行时数据（日志、锁、任务缓存等）---
+/data/*
+!/data/.gitkeep
+
+# --- Python ---
 .venv/
+venv/
 __pycache__/
-*.pyc
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+.eggs/
+dist/
+build/
+*.egg
+
+# --- IDE / 编辑器 ---
 .idea/
 .vscode/
-*.egg-info/
-/ssh/
-/data/*.json
+*.swp
+*~
+.cursor/
 
+# --- 系统 junk ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+ehthumbs.db
+
+# --- 构建 / 临时产物 ---
+*.tar.gz
+*.tmp
+*.bak

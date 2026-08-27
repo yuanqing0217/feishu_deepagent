@@ -38,6 +38,7 @@ from agent.servers import bot_server_id, health_port, list_server_ids
 from agent.ssh import ssh_configured
 from agent.tools import FeishuTools
 from agent import ws_leader
+from agent.win_agent_api import hub as win_agent_hub
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 CARD_TEXT_LIMIT = 28000
@@ -645,6 +646,13 @@ def main() -> None:
     agent = DeepAgent(
         FeishuTools(api_client, folder_token=os.getenv("FEISHU_FOLDER_TOKEN", ""))
     )
+    win_agent_hub.configure_sender(
+        lambda chat_id, message_id, data: agent.tools.send_image(chat_id, message_id, data)
+    )
+    if win_agent_hub.enabled():
+        print("Windows Agent API: enabled (/agent/win/* on health port)")
+    else:
+        print("Windows Agent API: disabled (set WIN_AGENT_TOKEN to enable)")
     print("LLM ready" if agent.ready else "LLM not configured; still echoing")
     print(f"Vision model: {agent.vision_model or '(none)'}")
     catalog = model_catalog()
