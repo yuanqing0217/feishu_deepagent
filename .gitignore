@@ -1,21 +1,25 @@
 # --- 密钥与本地配置（勿提交）---
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.standby.example
+!windows_agent/.env.example
 windows_agent/.env
 config/servers.json
 data/servers.json
 /ssh/
-
-# 可提交的示例配置
-!.env.example
-!.env.standby.example
-!windows_agent/.env.example
-!config/servers.example.json
+id_rsa
+id_ed25519
+id_ecdsa
+*.pem
+*.ppk
+known_hosts
+*_known_hosts
 
 # --- 运行时数据（日志、锁、任务缓存等）---
 /data/*
 !/data/.gitkeep
+*.log
 
 # --- Python ---
 .venv/
@@ -30,6 +34,12 @@ __pycache__/
 dist/
 build/
 *.egg
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.python-version
 
 # --- IDE / 编辑器 ---
 .idea/
@@ -45,6 +55,9 @@ Desktop.ini
 ehthumbs.db
 
 # --- 构建 / 临时产物 ---
+*.tar
 *.tar.gz
 *.tmp
 *.bak
+*.orig
+docker-compose.override.yml
