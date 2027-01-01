@@ -521,27 +521,38 @@ class DeepAgent:
                 tool_calls = choice.get("tool_calls") or []
                 if not tool_calls:
                     return _message_text(choice) or "已完成。"
+                waiting_confirm = False
                 for call in tool_calls:
-                    name = call["function"]["name"]
-                    raw_args = call["function"].get("arguments") or "{}"
-                    try:
-                        args = json.loads(raw_args)
-                    except json.JSONDecodeError:
-                        args = {}
-                    if invoke is not None:
+                    parsed = parse_tool_call(call)
+                    if parsed is None:
+                        continue
+                    call_id, name, args, arg_error = parsed
+                    if waiting_confirm:
+                        result = {
+                            "ok": False,
+                            "skipped": True,
+                            "error": "未执行：上一条命令正在等待确认。",
+                        }
+                    elif arg_error:
+                        result = {"ok": False, "error": arg_error}
+                    elif invoke is not None:
                         result = invoke(name, args)
                     else:
                         assert dispatch is not None
                         result = dispatch.get(
                             name, lambda **_kw: {"ok": False, "error": f"unknown tool {name}"}
                         )(**args)
+                    if isinstance(result, dict) and result.get("waiting_confirm"):
+                        waiting_confirm = True
                     messages.append(
                         {
                             "role": "tool",
-                            "tool_call_id": call["id"],
+                            "tool_call_id": call_id,
                             "content": json.dumps(result, ensure_ascii=False),
                         }
                     )
+                if waiting_confirm:
+                    return "需要确认后才能继续。"
         return "处理轮次过多，已停止。请把需求拆短再发一次。"
 
     def _chat(
@@ -630,6 +641,38 @@ def _user_message(text: str, images: list[dict[str, Any]]) -> dict[str, Any]:
         parts.append({"type": "image_url", "image_url": {"url": image_to_data_url(raw, mime)}})
     parts.append({"type": "text", "text": text})
     return {"role": "user", "content": parts}
+
+
+def parse_tool_arguments(raw_args: Any) -> tuple[dict[str, Any] | None, str]:
+    if raw_args is None or raw_args == "":
+        return {}, ""
+    if isinstance(raw_args, dict):
+        return raw_args, ""
+    if not isinstance(raw_args, str):
+        return None, "工具参数必须是 JSON 对象。"
+    try:
+        parsed = json.loads(raw_args)
+    except json.JSONDecodeError:
+        return {}, ""
+    if isinstance(parsed, dict):
+        return parsed, ""
+    return None, "工具参数必须是 JSON 对象。"
+
+
+def parse_tool_call(
+    call: Any,
+) -> tuple[str, str, dict[str, Any], str] | None:
+    if not isinstance(call, dict):
+        return None
+    call_id = str(call.get("id") or "").strip()
+    function = call.get("function")
+    if not call_id or not isinstance(function, dict):
+        return None
+    name = str(function.get("name") or "").strip()
+    if not name:
+        return None
+    args, error = parse_tool_arguments(function.get("arguments"))
+    return call_id, name, args or {}, error
 
 
 def _message_text(choice: dict[str, Any]) -> str:
