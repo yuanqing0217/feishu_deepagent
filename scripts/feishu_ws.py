@@ -25,6 +25,7 @@ from agent.env import load_env
 from agent.extract import extract_text
 from agent.health_server import start_health_server
 from agent.imagegen import model_catalog
+from agent.inbound import chat_locks, message_deduper
 from agent.inbox import (
     inbox,
     is_clear_command,
@@ -571,14 +572,24 @@ def on_message(data: lark.im.v1.P2ImMessageReceiveV1) -> None:
     message = event.message
     if not message.chat_id or not message.message_id:
         return
+    if not message_deduper.first_seen(message.message_id):
+        print(f"duplicate message ignored chat={message.chat_id} id={message.message_id}")
+        return
     open_id = sender_open_id(sender)
     msg_type = message.message_type or ""
     print(f"received chat={message.chat_id} type={msg_type}")
 
     if msg_type == "file":
         threading.Thread(
-            target=handle_file_message,
-            args=(message.chat_id, message.message_id, open_id, message.content or ""),
+            target=chat_locks.run,
+            args=(
+                message.chat_id,
+                handle_file_message,
+                message.chat_id,
+                message.message_id,
+                open_id,
+                message.content or "",
+            ),
             daemon=True,
         ).start()
         return
@@ -592,8 +603,10 @@ def on_message(data: lark.im.v1.P2ImMessageReceiveV1) -> None:
                 text = message.content
         print(f"received text={text!r} parent={message.parent_id!r}")
         threading.Thread(
-            target=handle_text_message,
+            target=chat_locks.run,
             args=(
+                message.chat_id,
+                handle_text_message,
                 message.chat_id,
                 message.message_id,
                 open_id,
@@ -606,16 +619,25 @@ def on_message(data: lark.im.v1.P2ImMessageReceiveV1) -> None:
 
     if msg_type == "image":
         threading.Thread(
-            target=handle_image_message,
-            args=(message.chat_id, message.message_id, open_id, message.content or ""),
+            target=chat_locks.run,
+            args=(
+                message.chat_id,
+                handle_image_message,
+                message.chat_id,
+                message.message_id,
+                open_id,
+                message.content or "",
+            ),
             daemon=True,
         ).start()
         return
 
     if msg_type == "post" or _looks_like_post(message.content or ""):
         threading.Thread(
-            target=handle_post_message,
+            target=chat_locks.run,
             args=(
+                message.chat_id,
+                handle_post_message,
                 message.chat_id,
                 message.message_id,
                 open_id,
@@ -627,7 +649,13 @@ def on_message(data: lark.im.v1.P2ImMessageReceiveV1) -> None:
         return
 
     if msg_type in {"media", "audio", "video"}:
-        send_text(message.chat_id, message.message_id, "音视频还不能处理，请发照片、Word 或 PDF。")
+        chat_locks.run(
+            message.chat_id,
+            send_text,
+            message.chat_id,
+            message.message_id,
+            "音视频还不能处理，请发照片、Word 或 PDF。",
+        )
         return
 
     print(f"ignored message type={msg_type}")
