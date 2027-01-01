@@ -176,6 +176,10 @@ def run_ssh(
     if detach and is_compose_build(command) and is_bot_host(sid):
         command = wrap_host_deploy_with_sync(command)
         detach = False
+    if timeout is None:
+        from agent.ssh import resolve_ssh_timeout
+
+        timeout = resolve_ssh_timeout(command)
     result = _run_ssh_impl(
         command,
         conn=_connection(sid),

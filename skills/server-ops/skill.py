@@ -79,6 +79,7 @@ TOOLS = [
 def bind(ctx: dict[str, Any]) -> dict[str, Callable[..., dict[str, Any]]]:
     chat_id = str(ctx.get("chat_id") or "")
     goal = str(ctx.get("user_text") or "")
+    open_id = str(ctx.get("user_open_id") or "")
     execute = bool(ctx.get("execute"))
     on_long = ctx.get("on_long")
 
@@ -105,7 +106,14 @@ def bind(ctx: dict[str, Any]) -> dict[str, Callable[..., dict[str, Any]]]:
         if not force_execute and not execute and not is_safe_command(command):
             if not chat_id:
                 return {"ok": False, "error": "缺少会话 ID，无法等待确认。"}
-            inbox.put_ssh(chat_id, command, reason, goal=goal, server_id=server_id)
+            inbox.put_ssh(
+                chat_id,
+                command,
+                reason,
+                goal=goal,
+                server_id=server_id,
+                open_id=open_id,
+            )
             hint = "高风险命令已登记，尚未执行。请用户回复「确认」或「取消」。"
             if level == "restart":
                 hint = (
@@ -171,6 +179,14 @@ def bind(ctx: dict[str, Any]) -> dict[str, Callable[..., dict[str, Any]]]:
             out = _run_on_server(command, targets[0], reason)
             out["resolve"] = meta
             return out
+
+        if not is_safe_command(command):
+            return {
+                "ok": False,
+                "error": "这条命令需要确认，且匹配到多台服务器。请指定一台服务器后再发一次。",
+                "targets": targets,
+                "resolve": meta,
+            }
 
         merged: dict[str, Any] = {"ok": True, "multi": True, "resolve": meta, "results": []}
         for sid in targets:

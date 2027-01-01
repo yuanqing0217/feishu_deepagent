@@ -10,6 +10,14 @@ DEFAULT_TIMEOUT = 120
 DETACH_DELAY = float(os.getenv("DEPLOY_DETACH_DELAY", "3"))
 
 
+def resolve_ssh_timeout(command: str, timeout: int | None = None) -> int:
+    if timeout is not None:
+        return int(timeout)
+    from agent.command_policy import command_timeout_sec
+
+    return command_timeout_sec(command)
+
+
 def run_ssh(
     command: str,
     conn: dict[str, Any] | None = None,
@@ -32,12 +40,13 @@ def run_ssh(
     if detach:
         return _run_detached(ssh_cmd, env, on_long, on_complete)
 
+    wait = resolve_ssh_timeout(command, timeout)
     try:
         proc = subprocess.run(
             ssh_cmd,
             capture_output=True,
             text=True,
-            timeout=timeout if timeout is not None else DEFAULT_TIMEOUT,
+            timeout=wait,
             env=env,
         )
         return {
@@ -47,7 +56,7 @@ def run_ssh(
             "exit_code": proc.returncode,
         }
     except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"SSH 超时（{DEFAULT_TIMEOUT}s）", "stdout": "", "stderr": ""}
+        return {"ok": False, "error": f"SSH 超时（{wait}s）", "stdout": "", "stderr": ""}
     except Exception as exc:
         return {"ok": False, "error": str(exc), "stdout": "", "stderr": ""}
 

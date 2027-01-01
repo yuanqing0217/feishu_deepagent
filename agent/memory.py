@@ -6,6 +6,8 @@ import threading
 import time
 from typing import Any, Callable
 
+from agent.persist import read_json, write_json
+
 MAX_TURNS = 16
 MAX_IMAGES = 2
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -49,10 +51,12 @@ class ChatMemory:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._sessions: dict[str, dict[str, Any]] = {}
+        self._load()
 
     def clear(self, chat_id: str) -> None:
         with self._lock:
             self._sessions.pop(chat_id, None)
+            self._save_locked()
 
     def put_image(self, chat_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         item = dict(payload)
@@ -149,6 +153,7 @@ class ChatMemory:
             if old.get("undelivered"):
                 session["undelivered"] = old["undelivered"]
             self._sessions[chat_id] = session
+            self._save_locked()
 
     def remember(
         self,
@@ -189,6 +194,7 @@ class ChatMemory:
             session["turns"] = turns[-MAX_TURNS:]
             session["ts"] = now
             self._sessions[chat_id] = session
+            self._save_locked()
 
     def history_messages(self, chat_id: str) -> list[dict[str, str]]:
         with self._lock:
@@ -208,8 +214,50 @@ class ChatMemory:
             return {"turns": [], "images": [], "ts": 0.0}
         if time.time() - float(session.get("ts") or 0) > SESSION_TTL_SEC:
             self._sessions.pop(chat_id, None)
+            self._save_locked()
             return {"turns": [], "images": [], "ts": 0.0}
         return session
+
+    def _load(self) -> None:
+        payload = read_json("chat_memory.json")
+        sessions = payload.get("sessions")
+        if not isinstance(sessions, dict):
+            return
+        now = time.time()
+        restored: dict[str, dict[str, Any]] = {}
+        for chat_id, session in sessions.items():
+            if not isinstance(session, dict):
+                continue
+            ts = float(session.get("ts") or 0)
+            if ts and now - ts > SESSION_TTL_SEC:
+                continue
+            turns = []
+            for item in session.get("turns") or []:
+                if not isinstance(item, dict):
+                    continue
+                turns.append(
+                    {
+                        "role": str(item.get("role") or "user"),
+                        "text": str(item.get("text") or "")[:TURN_TEXT_LIMIT],
+                        "message_id": str(item.get("message_id") or ""),
+                        "ts": float(item.get("ts") or ts or 0),
+                    }
+                )
+            restored[str(chat_id)] = {
+                "turns": turns[-MAX_TURNS:],
+                "images": [],
+                "ts": ts,
+            }
+        self._sessions = restored
+
+    def _save_locked(self) -> None:
+        sessions: dict[str, Any] = {}
+        for chat_id, session in self._sessions.items():
+            sessions[chat_id] = {
+                "turns": list(session.get("turns") or []),
+                "ts": float(session.get("ts") or 0),
+            }
+        write_json("chat_memory.json", {"sessions": sessions})
 
     def _classify(
         self,
