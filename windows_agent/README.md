@@ -36,7 +36,7 @@ python agent.py
 `.env` 示例：
 
 ```env
-BOT_BASE_URL=http://160.x.x.x:27979
+BOT_BASE_URL=http://主服务器公网IP:27979
 WIN_AGENT_TOKEN=你的长随机串
 ```
 
