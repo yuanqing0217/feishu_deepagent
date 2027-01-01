@@ -40,11 +40,8 @@ SAFE_COMMANDS = {
     "false",
     "test",
     "printf",
-    "env",
-    "printenv",
     "locale",
     "ps",
-    "curl",
     "ss",
     "ip",
 }
@@ -63,10 +60,34 @@ DANGEROUS = re.compile(
 )
 
 
+def has_unquoted_redirect(command: str) -> bool:
+    quote = ""
+    i = 0
+    text = command or ""
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and quote == '"' and i + 1 < len(text):
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in {"'", '"'}:
+            quote = ch
+            i += 1
+            continue
+        if ch == ">":
+            return True
+        i += 1
+    return False
+
+
 def is_safe_command(command: str) -> bool:
     command = (command or "").strip()
     visible = _strip_heredocs(command)
-    if not command or DANGEROUS.search(visible):
+    if not command or DANGEROUS.search(visible) or has_unquoted_redirect(visible):
         return False
     for part in _split_parts(visible):
         if not _safe_part(part):

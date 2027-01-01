@@ -27,6 +27,7 @@ from agent.health_server import start_health_server
 from agent.imagegen import model_catalog
 from agent.inbound import chat_locks, message_deduper
 from agent.inbox import (
+    confirm_owner_ok,
     inbox,
     is_clear_command,
     is_confirm_command,
@@ -455,6 +456,9 @@ def handle_text_message(
         incoming = [item for item in (images or []) if item]
         pending_ssh = inbox.peek_ssh(chat_id)
         if pending_ssh and is_confirm_command(text):
+            if not confirm_owner_ok(pending_ssh, open_id):
+                send_text(chat_id, message_id, "只有发起这条命令的人可以回复「确认」或「确认执行」。")
+                return
             pending = inbox.pop_ssh(chat_id) or pending_ssh
             command = str(pending.get("command") or "")
             goal = str(pending.get("goal") or command)
@@ -472,6 +476,9 @@ def handle_text_message(
             send_text(chat_id, message_id, summary)
             return
         if pending_ssh and is_clear_command(text):
+            if not confirm_owner_ok(pending_ssh, open_id):
+                send_text(chat_id, message_id, "只有发起这条命令的人可以取消。")
+                return
             inbox.clear_ssh(chat_id)
             send_text(chat_id, message_id, "已取消这条服务器命令，没有执行。")
             return

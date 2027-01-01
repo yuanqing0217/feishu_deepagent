@@ -14,7 +14,7 @@ WAIT_FILE_RE = re.compile(
     re.I,
 )
 CLEAR_RE = re.compile(r"^(不用了|算了|取消|忽略这个文件|别处理)[。.!！]?$")
-CONFIRM_RE = re.compile(r"^(确认(执行)?|执行|同意|好的|ok|yes)[。.!！]?$", re.I)
+CONFIRM_RE = re.compile(r"^(确认(执行)?)[。.!！]?$")
 MAX_FILES = 10
 SSH_TTL_SEC = 600
 
@@ -86,12 +86,14 @@ class ChatInbox:
         reason: str = "",
         goal: str = "",
         server_id: str = "",
+        open_id: str = "",
     ) -> dict[str, Any]:
         item = {
             "command": command.strip(),
             "reason": (reason or "").strip(),
             "goal": (goal or "").strip(),
             "server_id": (server_id or "").strip(),
+            "open_id": (open_id or "").strip(),
             "ts": time.time(),
         }
         with self._lock:
@@ -154,6 +156,16 @@ def is_clear_command(text: str) -> bool:
 
 def is_confirm_command(text: str) -> bool:
     return bool(CONFIRM_RE.match((text or "").strip()))
+
+
+def confirm_owner_ok(pending: dict | None, open_id: str) -> bool:
+    if not pending:
+        return False
+    owner = str(pending.get("open_id") or "").strip()
+    actor = (open_id or "").strip()
+    if not owner:
+        return True
+    return bool(actor) and actor == owner
 
 
 inbox = ChatInbox()

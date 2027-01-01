@@ -1,17 +1,29 @@
-"""Characterization tests for current confirm and cancel matching."""
+"""Confirm and cancel matching after the gate was narrowed."""
 
 from __future__ import annotations
 
 from agent.inbox import is_clear_command, is_confirm_command
 
 
-def test_current_confirm_phrases() -> None:
-    for text in ("确认", "确认执行", "执行", "同意", "好的", "ok", "yes", "好的。", "OK"):
+def test_confirm_phrases() -> None:
+    for text in ("确认", "确认执行", "确认。", "确认执行！"):
         assert is_confirm_command(text) is True, text
 
 
 def test_non_confirm_phrases() -> None:
-    for text in ("取消", "确认一下天气", "好的，帮我看看", "yes please", ""):
+    for text in (
+        "取消",
+        "确认一下天气",
+        "执行",
+        "同意",
+        "好的",
+        "ok",
+        "yes",
+        "好的。",
+        "好的，帮我看看",
+        "yes please",
+        "",
+    ):
         assert is_confirm_command(text) is False, text
 
 

@@ -347,9 +347,15 @@ class DeepAgent:
         server_id: str = "",
     ) -> str:
         first_command = first_command.strip()
+        from agent.command_impact import classify_command
         from agent.servers import run_ssh as servers_run_ssh
 
         sid = (server_id or "").strip()
+        impact = classify_command(first_command, sid or None)
+        if str(impact.get("level") or "") == "fatal":
+            return (
+                f"拒绝执行：{impact.get('reason') or '这条命令会让双席停掉且不会自己起来。'}"
+            )
         first = servers_run_ssh(
             first_command,
             server_id=sid or None,
@@ -401,6 +407,7 @@ class DeepAgent:
             "chat_id": chat_id,
             "message_id": message_id,
             "user_text": user_text,
+            "user_open_id": user_open_id,
             "execute": execute,
             "on_long": on_long,
         }
