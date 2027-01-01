@@ -51,13 +51,28 @@ class FeishuTools:
             return {"ok": False, "error": f"create_doc {resp.code}: {resp.msg}"}
 
         doc_id = resp.data.document.document_id or ""
-        self._write_paragraphs(doc_id, markdown)
+        url = f"https://feishu.cn/docx/{doc_id}"
+        written = self._write_paragraphs(doc_id, markdown)
+        if not written.get("ok"):
+            return {
+                "ok": False,
+                "document_id": doc_id,
+                "url": url,
+                "error": f"文档已创建，但写入正文失败：{written.get('error')}",
+            }
         if share_open_id:
-            self._share(doc_id, share_open_id)
+            shared = self._share(doc_id, share_open_id)
+            if not shared.get("ok"):
+                return {
+                    "ok": False,
+                    "document_id": doc_id,
+                    "url": url,
+                    "error": f"文档已写入，但分享失败：{shared.get('error')}",
+                }
         return {
             "ok": True,
             "document_id": doc_id,
-            "url": f"https://feishu.cn/docx/{doc_id}",
+            "url": url,
         }
 
     def download_message_file(self, message_id: str, file_key: str, kind: str = "file") -> bytes:
@@ -372,7 +387,7 @@ class FeishuTools:
             resp = send(int(parsed["timestamp_ms"]))
         return resp
 
-    def _write_paragraphs(self, document_id: str, markdown: str) -> None:
+    def _write_paragraphs(self, document_id: str, markdown: str) -> dict[str, Any]:
         lines = [line.strip() for line in markdown.splitlines() if line.strip()] or [markdown]
         children: list[Block] = []
         for line in lines[:40]:
@@ -397,8 +412,10 @@ class FeishuTools:
         resp = self.client.docx.v1.document_block_children.create(req)
         if not resp.success():
             print(f"write blocks failed {resp.code} {resp.msg}")
+            return {"ok": False, "error": f"{resp.code}: {resp.msg}"}
+        return {"ok": True}
 
-    def _share(self, document_id: str, open_id: str) -> None:
+    def _share(self, document_id: str, open_id: str) -> dict[str, Any]:
         req = (
             CreatePermissionMemberRequest.builder()
             .token(document_id)
@@ -416,6 +433,8 @@ class FeishuTools:
         resp = self.client.drive.v1.permission_member.create(req)
         if not resp.success():
             print(f"share doc failed {resp.code} {resp.msg}")
+            return {"ok": False, "error": f"{resp.code}: {resp.msg}"}
+        return {"ok": True}
 
 
 def _completed_input(now_ms: int) -> InputTask:
