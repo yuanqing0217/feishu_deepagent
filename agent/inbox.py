@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from agent.persist import read_json, write_json
+
 INTENT_RE = re.compile(
     r"(总结|提炼|提取|待办|任务|翻译|改写|整理|分析|要点|风险|处理|写成|纪要|对照|审核|归纳|摘要)"
 )
@@ -26,6 +28,7 @@ class ChatInbox:
         self._files: dict[str, list[dict[str, Any]]] = {}
         self._intents: dict[str, dict[str, Any]] = {}
         self._ssh: dict[str, dict[str, Any]] = {}
+        self._load()
 
     def put_file(self, chat_id: str, payload: dict[str, Any]) -> None:
         item = dict(payload)
@@ -36,6 +39,7 @@ class ChatInbox:
             items = [old for old in items if old.get("message_id") != message_id]
             items.append(item)
             self._files[chat_id] = items[-MAX_FILES:]
+            self._save_locked()
 
     def list_files(self, chat_id: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -44,6 +48,7 @@ class ChatInbox:
                 self._files[chat_id] = items
             else:
                 self._files.pop(chat_id, None)
+            self._save_locked()
             return list(items)
 
     def find_file(self, chat_id: str, parent_id: str = "", text: str = "") -> dict[str, Any] | None:
@@ -98,6 +103,7 @@ class ChatInbox:
         }
         with self._lock:
             self._ssh[chat_id] = item
+            self._save_locked()
         return item
 
     def peek_ssh(self, chat_id: str) -> dict[str, Any] | None:
@@ -107,12 +113,14 @@ class ChatInbox:
                 return None
             if time.time() - float(item.get("ts") or 0) > SSH_TTL_SEC:
                 self._ssh.pop(chat_id, None)
+                self._save_locked()
                 return None
             return dict(item)
 
     def pop_ssh(self, chat_id: str) -> dict[str, Any] | None:
         with self._lock:
             item = self._ssh.pop(chat_id, None)
+            self._save_locked()
             if item is None:
                 return None
             if time.time() - float(item.get("ts") or 0) > SSH_TTL_SEC:
@@ -122,12 +130,14 @@ class ChatInbox:
     def clear_ssh(self, chat_id: str) -> None:
         with self._lock:
             self._ssh.pop(chat_id, None)
+            self._save_locked()
 
     def clear(self, chat_id: str) -> None:
         with self._lock:
             self._files.pop(chat_id, None)
             self._intents.pop(chat_id, None)
             self._ssh.pop(chat_id, None)
+            self._save_locked()
 
     def _purge_list(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         now = time.time()
@@ -139,6 +149,59 @@ class ChatInbox:
         if time.time() - float(item.get("ts") or 0) > self.ttl_sec:
             return None
         return item
+
+    def _load(self) -> None:
+        payload = read_json("inbox.json")
+        files = payload.get("files")
+        ssh = payload.get("ssh")
+        if isinstance(files, dict):
+            restored_files: dict[str, list[dict[str, Any]]] = {}
+            for chat_id, items in files.items():
+                if not isinstance(items, list):
+                    continue
+                kept = []
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    kept.append(
+                        {
+                            "message_id": str(item.get("message_id") or ""),
+                            "name": str(item.get("name") or ""),
+                            "text": str(item.get("text") or ""),
+                            "ts": float(item.get("ts") or 0),
+                        }
+                    )
+                kept = self._purge_list(kept)
+                if kept:
+                    restored_files[str(chat_id)] = kept[-MAX_FILES:]
+            self._files = restored_files
+        if isinstance(ssh, dict):
+            restored_ssh: dict[str, dict[str, Any]] = {}
+            now = time.time()
+            for chat_id, item in ssh.items():
+                if not isinstance(item, dict):
+                    continue
+                ts = float(item.get("ts") or 0)
+                if now - ts > SSH_TTL_SEC:
+                    continue
+                restored_ssh[str(chat_id)] = {
+                    "command": str(item.get("command") or ""),
+                    "reason": str(item.get("reason") or ""),
+                    "goal": str(item.get("goal") or ""),
+                    "server_id": str(item.get("server_id") or ""),
+                    "open_id": str(item.get("open_id") or ""),
+                    "ts": ts,
+                }
+            self._ssh = restored_ssh
+
+    def _save_locked(self) -> None:
+        write_json(
+            "inbox.json",
+            {
+                "files": self._files,
+                "ssh": self._ssh,
+            },
+        )
 
 
 def looks_like_instruction(text: str) -> bool:
